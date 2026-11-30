@@ -2288,7 +2288,7 @@
     const counts = statsOf(state.graph).linksByType;
     const body = tileBodies.links;
     body.replaceChildren();
-    const values = [...state.graph.edgeTypes.map((type) => toCount(counts[type])), toCount(counts.dead), toCount(counts.ambiguous)];
+    const values = [...state.graph.edgeTypes.map((type) => toCount(counts[type])), toCount(counts.dead), toCount(counts.ambiguous), toCount(counts.outside)];
     const max = Math.max(0, ...values);
     state.graph.edgeTypes.forEach((type) => {
       body.append(
@@ -2301,7 +2301,10 @@
         })
       );
     });
-    body.append(barRow({ label: 'Dead (no target)', value: toCount(counts.dead), max }), barRow({ label: 'Ambiguous wikilinks', value: toCount(counts.ambiguous), max }));
+    body.append(
+      barRow({ label: 'Dead (no target)', value: toCount(counts.dead), max }), barRow({ label: 'Ambiguous wikilinks', value: toCount(counts.ambiguous), max }),
+      barRow({ label: 'Outside scan (ignored files)', value: toCount(counts.outside), max })
+    );
   }
 
   function renderRecentTile() {

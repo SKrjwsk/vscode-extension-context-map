@@ -1212,7 +1212,7 @@ test('stats: issue counts per active rule, zero for a rule without findings', as
 
 test('stats: links by type count occurrences; dead and ambiguous are separate', async () => {
   const { graph } = await statsFixture();
-  assert.deepStrictEqual(stats.linksByType(graph), { wikilink: 1, mdlink: 1, path: 1, dead: 1, ambiguous: 1 });
+  assert.deepStrictEqual(stats.linksByType(graph), { wikilink: 1, mdlink: 1, path: 1, dead: 1, ambiguous: 1, outside: 0 });
 });
 
 test('stats: computeStats on a graph without notes', async () => {
@@ -1661,6 +1661,19 @@ test('issues text: Markdown syntax in paths, names and messages is escaped', () 
   const { text } = buildIssuesText([folder]);
   assert.ok(!/(^|[^\\])[\[\]()<>`]/m.test(text.replace(/^(#+ |- )/gm, '').replace(/\([0-9]+\)/g, '')), 'no unescaped link syntax');
   assert.ok(!text.includes('](command:'), 'no link destination survives');
+});
+
+test('dead links: a link to an existing file outside the scan is not dead; a missing one and a case mismatch stay', async () => {
+  const { graph } = await load({
+    'docs/a.md': '[hidden](../vendor/x.md) [gone](../vendor/none.md) [case](b.md)',
+    'docs/B.md': '',
+  });
+  assert.strictEqual(graph.deadCount, 3);
+  const existing = new Set(['vendor/x.md']);
+  await lib('graph.js').dropExistingDeadLinks(graph, async (target) => existing.has(target));
+  assert.deepStrictEqual(graph.dead.map((entry) => entry.target).sort(), ['../vendor/none.md', 'b.md']);
+  assert.strictEqual(graph.deadCount, 2);
+  assert.strictEqual(graph.outsideCount, 1);
 });
 
 test('issues: a very long link target is cut in the message', async () => {

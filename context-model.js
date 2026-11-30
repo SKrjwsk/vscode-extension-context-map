@@ -4,7 +4,7 @@
 const vscode = require('vscode');
 const { scanFolder, loadEntry } = require('./lib/scan');
 const { parseNote } = require('./lib/parse');
-const { buildGraph } = require('./lib/graph');
+const { buildGraph, dropExistingDeadLinks } = require('./lib/graph');
 const { computeIssues } = require('./lib/rules');
 const { normalizeSettings, RULE_NAMES } = require('./lib/settings');
 const { compileGlobs, matchesAnyGlob } = require('./lib/glob');
@@ -780,6 +780,8 @@ class ContextModel {
     state.needsRebuild = false;
     const notes = [...state.parsed.values()].map((record) => record.note);
     const graph = buildGraph({ rootName: state.name, notes, settings: state.settings, complete: state.complete });
+    const source = createVscodeFileSource(state.uri, state.nestedPaths);
+    await dropExistingDeadLinks(graph, async (path) => Boolean(await source.stat(path)));
     const modified = new Map([...state.parsed].map(([path, record]) => [path, modificationTimeOf(record)]));
     const { issues, truncated } = await computeIssues(graph, state.settings);
     state.graph = graph;

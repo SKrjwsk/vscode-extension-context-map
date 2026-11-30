@@ -1108,7 +1108,7 @@ test('watcher: a note below a symlinked folder is not read, as in the full scan'
 test('graph: payload carries tile stats and recorded activity as plain JSON', () => {
   const { stats, activity } = lastGraphMessage().graph;
   assert.deepStrictEqual(stats.issuesByRule.map((row) => row.rule), ['deadLink', 'ambiguousWikilink', 'fileWarning', 'requiredFields']);
-  assert.deepStrictEqual(Object.keys(stats.linksByType).sort(), ['ambiguous', 'dead', 'mdlink', 'path', 'wikilink']);
+  assert.deepStrictEqual(Object.keys(stats.linksByType).sort(), ['ambiguous', 'dead', 'mdlink', 'outside', 'path', 'wikilink']);
   assert.ok(!('folderHealth' in stats), 'no folder health in the payload');
   assert.ok(activity.durations.some((row) => row.kind === 'full' && row.ms >= 0), 'the first scan duration is recorded');
   assert.ok(activity.events.length <= 20);
