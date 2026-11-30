@@ -217,10 +217,31 @@ class GraphPanel {
     this._folderKey = null;
     this._sentSignature = null;
     this._layoutRun = null;
+    this._opening = false;
     this._subscription = model.onDidChange(() => this._publish());
   }
 
-  async show() {
+  // Opens the graph when the Context Map view is shown. Never creates a second panel, never takes
+  // focus from the view, and does nothing while the panel is already visible.
+  async openOnViewShown() {
+    if (this._panel) {
+      if (!this._panel.visible) {
+        this._panel.reveal(undefined, true);
+      }
+      return;
+    }
+    if (this._opening) {
+      return;
+    }
+    this._opening = true;
+    try {
+      await this.show({ preserveFocus: true });
+    } finally {
+      this._opening = false;
+    }
+  }
+
+  async show({ preserveFocus = false } = {}) {
     this._model.start();
     if (this._model.folders().length === 0) {
       vscode.window.showInformationMessage('Context Map: open a folder first.');
@@ -231,8 +252,8 @@ class GraphPanel {
       return;
     }
     this._selectFolder(key);
-    this._ensurePanel();
-    this._panel.reveal();
+    this._ensurePanel(preserveFocus);
+    this._panel.reveal(undefined, preserveFocus);
     this._publish();
   }
 
@@ -250,12 +271,12 @@ class GraphPanel {
     this._sentSignature = null;
   }
 
-  _ensurePanel() {
+  _ensurePanel(preserveFocus) {
     if (this._panel) {
       return;
     }
     const mediaRoot = vscode.Uri.joinPath(this._extensionUri, 'media');
-    const panel = vscode.window.createWebviewPanel(VIEW_TYPE, 'Context Map', vscode.ViewColumn.Active, {
+    const panel = vscode.window.createWebviewPanel(VIEW_TYPE, 'Context Map', { viewColumn: vscode.ViewColumn.Active, preserveFocus }, {
       enableScripts: true,
       enableCommandUris: false,
       retainContextWhenHidden: false,

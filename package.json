@@ -127,6 +127,12 @@
     "configuration": {
       "title": "Context Map",
       "properties": {
+        "contextMap.openGraphOnShow": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Open the graph in the editor area when the Context Map view is shown in the activity bar."
+        },
         "contextMap.include": {
           "type": "array",
           "items": { "type": "string" },

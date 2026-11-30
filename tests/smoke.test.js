@@ -126,7 +126,7 @@ const vscodeStub = {
     getConfiguration: (section, uri) => ({
       get: (key) => {
         const full = `${section}.${key}`;
-        const override = settingOverrides.get(`${uri.toString()}|${full}`);
+        const override = settingOverrides.get(`${uri ? uri.toString() : 'window'}|${full}`);
         return override !== undefined ? override : (manifest.contributes.configuration.properties[full] || {}).default;
       },
     }),
@@ -164,14 +164,26 @@ const vscodeStub = {
   },
   window: {
     createOutputChannel: () => ({ lines: [], appendLine() {}, dispose() {} }),
-    createTreeView: (id, options) => (views[id] = { id, options, badge: undefined, message: undefined, dispose() {} }),
+    createTreeView: (id, options) => {
+      const visibilityHandlers = [];
+      return (views[id] = {
+        id,
+        options,
+        badge: undefined,
+        message: undefined,
+        visible: false,
+        visibilityHandlers,
+        onDidChangeVisibility: (handler) => subscribe(visibilityHandlers, handler),
+        dispose() {},
+      });
+    },
     showQuickPick: async () => {
       calls.quickPick++;
       return quickPickAnswer;
     },
     showInformationMessage: (message) => calls.info.push(message),
     createWebviewPanel: (viewType, title, column, options) => {
-      const panel = { viewType, title, column, options, disposed: false, revealed: 0, posted: [], received: [], disposeHandlers: [] };
+      const panel = { viewType, title, column, options, visible: true, disposed: false, revealed: 0, posted: [], received: [], disposeHandlers: [] };
       panel.webview = {
         html: '',
         cspSource: 'vscode-webview-resource:',
@@ -180,7 +192,11 @@ const vscodeStub = {
         postMessage: async (message) => panel.posted.push(JSON.parse(JSON.stringify(message))),
         onDidReceiveMessage: (handler) => subscribe(panel.received, handler),
       };
-      panel.reveal = () => panel.revealed++;
+      panel.reveal = (viewColumn, preserveFocus) => {
+        panel.revealed++;
+        panel.lastRevealPreservedFocus = preserveFocus;
+        panel.visible = true;
+      };
       panel.onDidDispose = (handler) => subscribe(panel.disposeHandlers, handler);
       panel.dispose = () => {
         panel.disposed = true;
@@ -512,6 +528,64 @@ test('graph: closing the panel and reopening it works; a recreated webview gets 
   await waitFor(() => lastGraphMessage(), 'graph after ready');
 });
 
+// ---------- opening the graph from the activity bar view ----------
+
+const issuesView = () => views['contextMap.issues'];
+const fireViewVisibility = (visible) => {
+  issuesView().visible = visible;
+  issuesView().visibilityHandlers.forEach((handler) => handler({ visible }));
+};
+const OPEN_ON_SHOW_SETTING = 'window|contextMap.openGraphOnShow';
+
+test('view visibility: showing the view opens the graph once, without taking focus', async () => {
+  lastPanel().dispose();
+  const panelsBefore = panels.length;
+  fireViewVisibility(true);
+  await waitFor(() => panels.length === panelsBefore + 1, 'panel opened by the view');
+  assert.strictEqual(lastPanel().column.preserveFocus, true);
+  assert.strictEqual(lastPanel().lastRevealPreservedFocus, true);
+});
+
+test('view visibility: showing the view again does not open a second panel while the panel is visible', async () => {
+  const panelsBefore = panels.length;
+  const revealedBefore = lastPanel().revealed;
+  fireViewVisibility(false);
+  fireViewVisibility(true);
+  await sleep(100);
+  assert.strictEqual(panels.length, panelsBefore);
+  assert.strictEqual(lastPanel().revealed, revealedBefore, 'a visible panel is left alone');
+});
+
+test('view visibility: a hidden panel is revealed, not created again', async () => {
+  const panelsBefore = panels.length;
+  const revealedBefore = lastPanel().revealed;
+  lastPanel().visible = false;
+  fireViewVisibility(false);
+  fireViewVisibility(true);
+  await waitFor(() => lastPanel().revealed === revealedBefore + 1, 'reveal of the existing panel');
+  assert.strictEqual(panels.length, panelsBefore);
+  assert.strictEqual(lastPanel().lastRevealPreservedFocus, true);
+});
+
+test('view visibility: hiding the view opens nothing, and contextMap.openGraphOnShow=false switches the opening off', async () => {
+  lastPanel().dispose();
+  const panelsBefore = panels.length;
+  fireViewVisibility(false);
+  await sleep(100);
+  assert.strictEqual(panels.length, panelsBefore, 'hiding opens nothing');
+
+  settingOverrides.set(OPEN_ON_SHOW_SETTING, false);
+  fireViewVisibility(true);
+  await sleep(150);
+  settingOverrides.delete(OPEN_ON_SHOW_SETTING);
+  assert.strictEqual(panels.length, panelsBefore, 'setting off: no panel');
+
+  await vscodeStub.commands.executeCommand('contextMap.openGraph');
+  assert.strictEqual(panels.length, panelsBefore + 1, 'the command still works with the setting off');
+  sendFromWebview({ type: 'ready' });
+  await waitFor(() => lastGraphMessage(), 'graph after ready');
+});
+
 test('watcher: debounced incremental update re-reads only the changed note', async () => {
   const listedBefore = calls.readDirectory.length;
   calls.readFile.length = 0;
@@ -804,8 +878,12 @@ test('manifest: commands, views, settings and activation are consistent with the
   const { RULE_NAMES } = require(path.join(extensionDir, 'lib/settings.js'));
   const declared = Object.keys(contributes.configuration.properties).sort();
   const used = [...SETTING_KEYS.map((k) => `contextMap.${k}`), ...RULE_NAMES.map((r) => `contextMap.rules.${r}`)].sort();
-  assert.deepStrictEqual(declared, used);
-  assert.ok(Object.values(contributes.configuration.properties).every((p) => p.scope === 'resource' && p.description));
+  assert.deepStrictEqual(declared, [...used, 'contextMap.openGraphOnShow'].sort());
+  assert.ok(Object.values(contributes.configuration.properties).every((p) => p.description));
+  const windowSettings = Object.entries(contributes.configuration.properties).filter(([, p]) => p.scope === 'window');
+  assert.deepStrictEqual(windowSettings.map(([name]) => name), ['contextMap.openGraphOnShow']);
+  assert.strictEqual(contributes.configuration.properties['contextMap.openGraphOnShow'].default, true);
+  assert.ok(Object.entries(contributes.configuration.properties).every(([name, p]) => name === 'contextMap.openGraphOnShow' || p.scope === 'resource'));
 
   const restricted = manifest.capabilities.untrustedWorkspaces;
   assert.strictEqual(restricted.supported, 'limited');

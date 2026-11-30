@@ -87,8 +87,9 @@ When the limit stops a scan, the views show the partial graph with a banner, and
 
 ## Settings
 
-All settings are under `contextMap.` and can differ per workspace folder.
+All settings are under `contextMap.`; all but `openGraphOnShow` can differ per workspace folder.
 
+- `openGraphOnShow`: open the graph when the Context Map view is shown in the activity bar (default on; window-wide, not per folder)
 - `include`: globs of files to scan (default `**/*.md`, `**/*.markdown`)
 - `exclude`: globs never scanned (default `node_modules`, `vendor`, `.git`, `dist`, `build`, `out`, `.venv`, `var`, `cache`, `.cache`, `coverage`, `target`, `__pycache__`, `.next`, `.nuxt`, `.gradle`, `.tox`, `.mypy_cache`, `tmp`); `.gitignore` is not read; see [Ignoring folders](#ignoring-folders) for `.contextmapignore`
 - `groupDepth`: how many leading folder segments form a group (default 1)

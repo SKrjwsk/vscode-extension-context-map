@@ -9,6 +9,30 @@ const { GraphPanel } = require('./graph-panel');
 
 const NO_NOTES_CONTEXT = 'contextMap.noNotes';
 
+// Window-level preference, not a per-folder scan setting, so it is read here and not in lib/settings.js.
+function isOpenGraphOnShowEnabled() {
+  const value = vscode.workspace.getConfiguration('contextMap').get('openGraphOnShow');
+  return typeof value === 'boolean' ? value : true;
+}
+
+// The view becoming visible (activity bar icon clicked) opens the graph once. The event fires only on a
+// change, so refreshes never re-open it; a view that is already visible at activation counts as shown.
+function openGraphWhenViewIsShown(view, graphPanel) {
+  const openIfEnabled = () => {
+    if (isOpenGraphOnShowEnabled()) {
+      graphPanel.openOnViewShown().catch(() => {});
+    }
+  };
+  if (view.visible) {
+    openIfEnabled();
+  }
+  return view.onDidChangeVisibility((event) => {
+    if (event.visible) {
+      openIfEnabled();
+    }
+  });
+}
+
 async function pickFolderKey(model, argument) {
   if (argument && argument.kind === 'folder') {
     return argument.folder.key;
@@ -79,6 +103,7 @@ function activate(context) {
     graphPanel,
     view,
     model.onDidChange(updateChrome),
+    openGraphWhenViewIsShown(view, graphPanel),
     ...registerCommands(model, graphPanel)
   );
   model.start();
