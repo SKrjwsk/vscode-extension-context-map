@@ -1617,7 +1617,7 @@ test('issues text: header, groups in rule order, notes and issues sorted', () =>
       '- z.md:9 — Link z',
       '',
       '## Ambiguous wikilinks (1)',
-      '- b.md:4 — Wikilink [[x]] matches 2 notes',
+      '- b.md:4 — Wikilink \\[\\[x\\]\\] matches 2 notes',
     ].join('\n')
   );
   assert.deepStrictEqual(buildIssuesText([{ ...folder, issues: [...folder.issues].reverse() }]), { text, issueCount }, 'input order does not matter');
@@ -1650,6 +1650,23 @@ test('issues text: partial-scan and truncated banners, folder issues, multiline 
   assert.ok(lines.includes('- . — No index note'), 'folder issues have no line');
   assert.ok(lines.includes('# other — 3 notes, 0 issues'));
   assert.strictEqual(lines[lines.indexOf('# other — 3 notes, 0 issues') - 1], '');
+});
+
+test('issues text: Markdown syntax in paths, names and messages is escaped', () => {
+  const payloads = ['[a](command:workbench.action.terminal.new).md', '[[[w](command:baz)]]'];
+  const folder = textFolder({
+    name: payloads[0],
+    issues: payloads.map((payload) => textIssue('deadLink', payload, 1, `Wikilink target not found: ${payload} <b>*x*</b>`)),
+  });
+  const { text } = buildIssuesText([folder]);
+  assert.ok(!/(^|[^\\])[\[\]()<>`]/m.test(text.replace(/^(#+ |- )/gm, '').replace(/\([0-9]+\)/g, '')), 'no unescaped link syntax');
+  assert.ok(!text.includes('](command:'), 'no link destination survives');
+});
+
+test('issues: a very long link target is cut in the message', async () => {
+  const { issues } = await load({ 'a.md': `[[${'x'.repeat(5000)}]]` });
+  assert.strictEqual(issues.length, 1);
+  assert.ok(issues[0].message.length < 300, `message has ${issues[0].message.length} characters`);
 });
 
 test('issues text: 5000 issues are built fast', () => {
