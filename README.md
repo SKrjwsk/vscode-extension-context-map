@@ -107,7 +107,7 @@ Glob syntax: `*`, `**`, `?`, `{a,b}`; a pattern without a slash matches a name a
 
 ## Limitations
 
-- **Performance is unmeasured.** Scan time on a large folder and graph interactivity at 2000 visible notes have not been measured yet. Above 2000 visible notes the graph draws only the clusters and asks for a group filter.
+- **Large graphs.** The graph draws every note up to 10000 visible notes; above that it draws only the clusters and asks for a group filter. Zoomed out, a sample of the links between groups is drawn. Scan time on a large folder and the behaviour inside a real VS Code window have not been measured yet.
 - **Markdown only.** Files with other extensions are never notes, and links to them are ignored.
 - **Symlinks are skipped**, files and folders alike.
 - **Not supported:** VS Code for the Web (vscode.dev, github.dev) and reference-style links. Indented code blocks are not detected, so links inside them count.

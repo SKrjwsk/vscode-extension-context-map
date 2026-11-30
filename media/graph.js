@@ -5,7 +5,6 @@
 (function () {
   const vscodeApi = acquireVsCodeApi();
 
-  const MAX_DRAWN_NOTES = 2000; // above this many visible notes only the group nodes are drawn
   const MAX_NEIGHBOURS_LISTED = 200;
   const MIN_SCALE = 0.05;
   const MAX_SCALE = 8;
@@ -20,6 +19,11 @@
   const EDGE_ALPHA = 0.22;
   const CROSS_GROUP_EDGE_ALPHA = 0.07; // long links between groups stay a faint background
   const FADED_EDGE_ALPHA = 0.04;
+  const MIN_EDGE_SCREEN_LENGTH = 2; // edges shorter than this many screen pixels are skipped: they would be a dot under their own endpoints
+  const MAX_FAINT_EDGES = 1000; // zoomed out, only this many links between groups are drawn (an even sample); they are long, so they dominate the cost
+  const FAINT_EDGES_FULL_ZOOM = 1; // at or above this zoom all links between groups are drawn (those off screen are skipped anyway)
+  const SQUARE_DOT_MAX_RADIUS = 2.5; // notes with a smaller on-screen radius are filled as squares, which is much cheaper than arcs
+  const CULL_MARGIN = 24; // screen pixels around the view inside which notes and edges are still drawn
   const TITLE_ZOOM = 1.5; // note titles appear only at or above this zoom
   const INDEX_TITLE_ZOOM = 0.8;
   const MAX_TITLE_LABELS = 60; // per frame, plus the selection, hover, neighbours and matches
@@ -177,7 +181,9 @@
       Array.isArray(graph.notes) &&
       Array.isArray(graph.groups) &&
       Array.isArray(graph.edges) &&
-      Array.isArray(graph.edgeTypes)
+      Array.isArray(graph.edgeTypes) &&
+      Number.isInteger(graph.maxDrawnNotes) &&
+      graph.maxDrawnNotes > 0
     );
   }
 
@@ -239,7 +245,7 @@
     const { notes } = state.graph;
     state.visible = notes.map((note) => (isGroupShown(note.group) ? 1 : 0));
     state.visibleCount = state.visible.reduce((sum, flag) => sum + flag, 0);
-    state.tooManyNotes = state.visibleCount > MAX_DRAWN_NOTES;
+    state.tooManyNotes = state.visibleCount > state.graph.maxDrawnNotes;
     if (state.selected >= 0 && !isNoteDrawn(state.selected)) {
       state.selected = -1;
     }
@@ -485,6 +491,43 @@
     context.globalCompositeOperation = additive && state.theme.additive ? 'lighter' : 'source-over';
   }
 
+  // The part of the world on screen plus a margin, for skipping what cannot be seen.
+  function visibleWorldBounds() {
+    const topLeft = toWorld(-CULL_MARGIN, -CULL_MARGIN);
+    const bottomRight = toWorld(state.width + CULL_MARGIN, state.height + CULL_MARGIN);
+    return { left: topLeft.x, top: topLeft.y, right: bottomRight.x, bottom: bottomRight.y };
+  }
+
+  function isEdgeVisible(from, to, bounds, minLengthSquared) {
+    if ((from.x < bounds.left && to.x < bounds.left) || (from.x > bounds.right && to.x > bounds.right)) {
+      return false;
+    }
+    if ((from.y < bounds.top && to.y < bounds.top) || (from.y > bounds.bottom && to.y > bounds.bottom)) {
+      return false;
+    }
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    return dx * dx + dy * dy >= minLengthSquared;
+  }
+
+  function isNoteInBounds(note, bounds) {
+    return note.x >= bounds.left && note.x <= bounds.right && note.y >= bounds.top && note.y <= bounds.bottom;
+  }
+
+  // Every n-th link between groups is drawn when there are more than MAX_FAINT_EDGES of them and the view is zoomed out.
+  function crossGroupEdgeStride() {
+    if (state.view.scale >= FAINT_EDGES_FULL_ZOOM) {
+      return 1;
+    }
+    let shown = 0;
+    for (const bucket of state.edgeBuckets) {
+      if (bucket.crossGroup && isEdgeTypeShown(bucket.type) && isGroupShown(bucket.group)) {
+        shown += bucket.edges.length;
+      }
+    }
+    return Math.max(1, Math.ceil(shown / MAX_FAINT_EDGES));
+  }
+
   // Thin translucent edges in the colour of the source group; additive on dark themes, so
   // dense areas glow and sparse ones stay faint.
   function drawEdges() {
@@ -492,6 +535,9 @@
     const faded = state.highlight !== null || state.matches !== null;
     setBlend(true);
     context.lineWidth = 0.7 / state.view.scale;
+    const bounds = visibleWorldBounds();
+    const minLength = MIN_EDGE_SCREEN_LENGTH / state.view.scale;
+    const crossStride = crossGroupEdgeStride();
     for (const bucket of state.edgeBuckets) {
       if (!isEdgeTypeShown(bucket.type) || !isGroupShown(bucket.group)) {
         continue;
@@ -500,9 +546,13 @@
       context.strokeStyle = groupColour(bucket.group);
       context.setLineDash(state.graph.edgeTypes[bucket.type] === 'path' ? [3 / state.view.scale, 3 / state.view.scale] : []);
       context.beginPath();
+      const stride = bucket.crossGroup ? crossStride : 1;
       for (const edgeIndex of bucket.edges) {
+        if (edgeIndex % stride !== 0) {
+          continue;
+        }
         const [from, to] = state.graph.edges[edgeIndex];
-        if (state.visible[to] === 1) {
+        if (state.visible[to] === 1 && isEdgeVisible(notes[from], notes[to], bounds, minLength * minLength)) {
           context.moveTo(notes[from].x, notes[from].y);
           context.lineTo(notes[to].x, notes[to].y);
         }
@@ -570,12 +620,13 @@
     context.globalAlpha = 1;
   }
 
-  // Small dots, one colour per group; larger notes get a faint halo.
+  // Small dots, one colour per group; larger notes get a faint halo. Notes outside the view are skipped.
   function drawNotes() {
     const { notes } = state.graph;
+    const bounds = visibleWorldBounds();
     setBlend(true);
     notes.forEach((note, index) => {
-      if (state.visible[index] !== 1) {
+      if (state.visible[index] !== 1 || !isNoteInBounds(note, bounds)) {
         return;
       }
       const radius = worldRadius(index);
@@ -588,13 +639,17 @@
         context.fill();
       }
       context.globalAlpha = alpha;
+      if (radius * state.view.scale <= SQUARE_DOT_MAX_RADIUS) {
+        context.fillRect(note.x - radius, note.y - radius, 2 * radius, 2 * radius);
+        return;
+      }
       context.beginPath();
       context.arc(note.x, note.y, radius, 0, Math.PI * 2);
       context.fill();
     });
     setBlend(false);
     notes.forEach((note, index) => {
-      if (state.visible[index] !== 1) {
+      if (state.visible[index] !== 1 || !isNoteInBounds(note, bounds)) {
         return;
       }
       const radius = worldRadius(index);
@@ -1112,7 +1167,7 @@
         element(
           'div',
           '',
-          `${plural(state.visibleCount, 'note')} are visible (limit ${MAX_DRAWN_NOTES}), so only the groups are drawn. Hide groups in the legend, or click a group, to show its notes.`
+          `${plural(state.visibleCount, 'note')} are visible, more than the ${state.graph.maxDrawnNotes} the graph can draw, so only the groups are drawn. Hide groups in the legend, or click a group, to show its notes.`
         )
       );
     }

@@ -881,18 +881,21 @@ test('layout: a cancelled run resolves to null', async () => {
   assert.strictEqual(await pending, null);
 });
 
-test('layout: 2000 notes finish quickly and in short chunks that yield', async () => {
-  const graph = syntheticLayoutGraph(20, 100);
-  const started = Date.now();
-  const layout = await computeLayout(graph);
-  const elapsed = Date.now() - started;
-  assert.ok(allFinite(layout));
-  assert.strictEqual(layout.notes.length, 2000);
-  assert.ok(elapsed < 10000, `layout took ${elapsed} ms`);
-  assert.ok(layout.stats.yields >= 2, 'the run yields to the event loop');
-  assert.ok(layout.stats.maxChunkMs < 200, `longest chunk ${layout.stats.maxChunkMs} ms`);
-  console.log(`  (2000 notes: ${elapsed} ms, ${layout.stats.yields} yields, longest chunk ${layout.stats.maxChunkMs} ms)`);
-});
+for (const [groupCount, notesPerGroup] of [[20, 100], [11, 909], [11, 910]]) {
+  const noteCount = groupCount * notesPerGroup;
+  test(`layout: ${noteCount} notes finish quickly and in short chunks that yield`, async () => {
+    const graph = syntheticLayoutGraph(groupCount, notesPerGroup);
+    const started = Date.now();
+    const layout = await computeLayout(graph);
+    const elapsed = Date.now() - started;
+    assert.ok(allFinite(layout));
+    assert.strictEqual(layout.notes.length, noteCount);
+    assert.ok(elapsed < 10000, `layout took ${elapsed} ms`);
+    assert.ok(layout.stats.yields >= 2, 'the run yields to the event loop');
+    assert.ok(layout.stats.maxChunkMs < 100, `longest chunk ${layout.stats.maxChunkMs} ms`);
+    console.log(`  (${noteCount} notes: ${elapsed} ms, ${layout.stats.yields} yields, longest chunk ${layout.stats.maxChunkMs} ms)`);
+  });
+}
 
 test('layout: works on a graph built by graph.js', async () => {
   const { graph } = await load({ 'a/x.md': '[[y]]', 'b/y.md': '[[x]]', 'README.md': '' });

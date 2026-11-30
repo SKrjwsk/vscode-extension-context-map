@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const vscode = require('vscode');
 const { computeLayout } = require('./lib/layout');
 const { computeStats } = require('./lib/stats');
+const { MAX_DRAWN_NOTES } = require('./lib/limits');
 const { isRuleActive, RULE_NAMES } = require('./lib/rules');
 const { uriForPath } = require('./vscode-file-source');
 const { partialScanText } = require('./issues-tree');
@@ -175,6 +176,7 @@ function buildGraphPayload({ folderKey, folderCount, view, layout }) {
     folderName: view.name,
     folderCount,
     complete: graph.complete,
+    maxDrawnNotes: MAX_DRAWN_NOTES,
     banner: graph.complete ? null : partialScanText(view.maxFiles),
     edgeTypes: EDGE_TYPES,
     groups: graph.groups.map((group) => {

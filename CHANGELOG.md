@@ -10,6 +10,7 @@ All notable changes to this project are documented in this file. The format foll
 - Setting `contextMap.useIgnoreFiles` (default on) to switch ignore files off
 
 ### Changed
+- The graph draws every note up to 10000 visible notes (was 2000); zoomed out it draws a sample of the links between groups and skips what is off screen
 - Graph look: small glowing dots coloured per group, thin translucent edges, labels only where they fit, cluster centres on an ellipse so groups separate, Fit frames every shown note
 
 ## [0.1.0] - 2026-11-30

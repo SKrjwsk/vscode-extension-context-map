@@ -446,6 +446,106 @@ test('graph: nothing is sent before the webview is ready; then a plain JSON grap
   assert.ok(!JSON.stringify({ ...graph, folderKey: '' }).includes(tmp), 'no absolute path except the folder key (the root id echoed back)');
 });
 
+// ---------- draw limit: the host always sends every note, the webview draws notes up to the shared limit ----------
+
+function syntheticDrawLimitView(noteCount) {
+  const notes = Array.from({ length: noteCount }, (_, index) => ({
+    path: `g${index % 2}/n${index}.md`,
+    group: `g${index % 2}`,
+    title: `Note ${index}`,
+    description: '',
+    isIndex: false,
+  }));
+  const groups = ['g0', 'g1'].map((id) => ({ id, label: id, notes: notes.filter((note) => note.group === id) }));
+  const degrees = new Map(notes.map((note) => [note.path, 0]));
+  const graph = { root: 'synthetic', notes, edges: [], dead: [], ambiguous: [], inDegree: degrees, outDegree: degrees, groups, complete: true };
+  const layout = { notes: notes.map((_, index) => ({ x: index % 100, y: Math.floor(index / 100) })), groups: [{ id: 'g0', x: 0, y: 0 }, { id: 'g1', x: 50, y: 50 }] };
+  return { view: { name: 'synthetic', graph, issues: [], rules: {}, activity: { durations: [], events: [], seq: 0 } }, layout };
+}
+
+// Runs media/graph.js against a minimal fake DOM and returns what the page shows after receiving `graph`.
+function runWebview(graph) {
+  const vm = require('vm');
+  const fakeContext = new Proxy({}, { get: (target, name) => (name === 'measureText' ? () => ({ width: 10 }) : () => fakeContext), set: () => true });
+  const makeElement = () => {
+    const element = {
+      children: [],
+      hidden: false,
+      textContent: '',
+      style: {},
+      classList: { contains: () => false, add() {}, remove() {}, toggle() {} },
+      get childElementCount() {
+        return element.children.length;
+      },
+      append(...nodes) {
+        element.children.push(...nodes);
+      },
+      replaceChildren(...nodes) {
+        element.children = [...nodes];
+      },
+      getContext: () => fakeContext,
+      getBoundingClientRect: () => ({ width: 800, height: 600, left: 0, top: 0 }),
+      querySelector: () => null,
+      scrollTo() {},
+      scrollIntoView() {},
+      setAttribute() {},
+      removeAttribute() {},
+      addEventListener() {},
+    };
+    return element;
+  };
+  const elements = new Map();
+  const listeners = [];
+  const sandbox = {
+    document: {
+      getElementById: (id) => (elements.has(id) ? elements.get(id) : elements.set(id, makeElement()).get(id)),
+      createElement: makeElement,
+      body: makeElement(),
+    },
+    acquireVsCodeApi: () => ({ postMessage() {}, getState: () => null, setState() {} }),
+    getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    addEventListener: (type, listener) => listeners.push(listener),
+    requestAnimationFrame: () => 0,
+    ResizeObserver: class { observe() {} },
+    MutationObserver: class { observe() {} },
+    devicePixelRatio: 1,
+    performance: { now: () => 0 },
+    setTimeout,
+    clearTimeout,
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(extensionDir, 'media/graph.js'), 'utf8'), sandbox);
+  listeners.forEach((listener) => listener({ data: { type: 'graph', graph } }));
+  return { banner: sandbox.document.getElementById('banner'), list: sandbox.document.getElementById('noteList') };
+}
+
+test('draw limit: the host sends all notes at 9999 and the webview draws them; above 10000 only the groups', () => {
+  const { buildGraphPayload } = require(path.join(extensionDir, 'graph-panel.js'));
+  const { MAX_DRAWN_NOTES } = require(path.join(extensionDir, 'lib/limits.js'));
+  assert.strictEqual(MAX_DRAWN_NOTES, 10000);
+
+  const sent = (noteCount) => {
+    const { view, layout } = syntheticDrawLimitView(noteCount);
+    return buildGraphPayload({ folderKey: 'k', folderCount: 1, view, layout });
+  };
+  const below = sent(9999);
+  assert.strictEqual(below.notes.length, 9999, 'the host sends every note');
+  assert.strictEqual(below.maxDrawnNotes, MAX_DRAWN_NOTES);
+  const drawnBelow = runWebview(below);
+  assert.strictEqual(drawnBelow.banner.hidden, true, 'no banner at 9999 visible notes');
+  assert.strictEqual(drawnBelow.list.children.length, 9999, 'every note is drawn and in the keyboard list');
+
+  const atLimit = runWebview(sent(MAX_DRAWN_NOTES));
+  assert.strictEqual(atLimit.list.children.length, MAX_DRAWN_NOTES, 'exactly 10000 notes are still drawn');
+
+  const above = sent(10001);
+  assert.strictEqual(above.notes.length, 10001, 'the host still sends every note, so a group filter can bring them back');
+  const drawnAbove = runWebview(above);
+  assert.strictEqual(drawnAbove.banner.hidden, false, 'banner above 10000 visible notes');
+  assert.ok(drawnAbove.banner.children.some((line) => line.textContent.includes('10001 notes') && line.textContent.includes('10000')));
+  assert.strictEqual(drawnAbove.list.children.length, 0, 'only the groups are drawn');
+});
+
 test('graph: messages with a wrong shape are dropped, nothing is opened', () => {
   const { validateMessage } = require(path.join(extensionDir, 'graph-panel.js'));
   const root = keyOf(dirs.alpha);
