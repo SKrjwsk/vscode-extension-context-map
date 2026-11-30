@@ -66,7 +66,7 @@ generated/
 *.draft.md
 ```
 
-An ignored folder is never entered, which is also the fastest way to skip a huge tree. For that reason `!` cannot bring back a note below an ignored folder. The file combines with `contextMap.include` and `contextMap.exclude`; a note excluded by any of them is not scanned. Only the first 64 KB and 1000 patterns are used, and a file in a parent of the opened folder is not read. Changing the file rescans the folder. Set `contextMap.useIgnoreFiles` to `false` to switch the feature off.
+An ignored folder is never entered, which is also the fastest way to skip a huge tree. For that reason `!` cannot bring back a note below an ignored folder. The file combines with `contextMap.include` and `contextMap.exclude`; a note excluded by any of them is not scanned. A file larger than 64 KB is skipped with a warning, only the first 1000 patterns of a file are used, and a file in a parent of the opened folder is not read. Changing the file rescans the folder. Set `contextMap.useIgnoreFiles` to `false` to switch the feature off.
 
 ## How it works
 
@@ -74,7 +74,7 @@ An ignored folder is never entered, which is also the fastest way to skip a huge
 
 - **Scan.** Lists Markdown files under your include and exclude globs, skips symlinks, stops at `contextMap.maxFiles` (10000 by default) and does not read files above `contextMap.maxFileSizeKb` (512 by default).
 - **Parse.** Reads the frontmatter (a small YAML subset) and extracts links with their line numbers: wikilinks (`[[name]]`, with alias, heading or embed), Markdown links to `.md` files, and paths in backticks that name an existing note. Links in code blocks, code spans and HTML comments are ignored.
-- **Recent changes.** The "Changed" menu in the graph toolbar (Any, 30 seconds, 2 minutes, 10 minutes, 1 day, 1 week) keeps notes changed within that time bright with a halo and dims the rest; colour still shows the group, only brightness shows recency. The "Recent changes" tile counts the notes for each window and each row picks that window. Times are file modification times from the last scan and the watcher; notes without one are drawn normally.
+- **Recent changes.** The "Changed" menu in the graph toolbar (Any, 30 seconds, 2 minutes, 10 minutes, 1 day, 1 week) keeps notes changed within that time bright with a halo and dims the rest; only brightness shows recency. The "Recent changes" tile counts the notes for each window and each row picks that window. Times are file modification times from the last scan and the watcher; notes without one are drawn normally.
 - **Graph.** Resolves each link inside the workspace folder. One match is an edge, several matches make a wikilink ambiguous, none makes it dead. Notes get a group from the first `groupDepth` folder segments.
 - **Rules.** Turn the graph and your settings into issues. Seven rules, each switched on or off separately.
 - **Refresh.** A file watcher re-reads only the notes that changed (size and modified time), then recomputes the graph and the rules from cached results. The Refresh command always rescans everything.
@@ -110,6 +110,8 @@ Glob syntax: `*`, `**`, `?`, `{a,b}`; a pattern without a slash matches a name a
 
 ## Limitations
 
+- **Hard limits on hostile input.** A cloned folder can contain files made to slow the editor down, so the extension caps what it reads: glob patterns longer than 256 characters or with more than 32 wildcards are skipped, at most 100 entries of each glob setting are used, a note keeps at most 1000 links, a workspace folder keeps at most 5000 issues (the Issues view then shows "Issue list truncated"), and an ambiguous-wikilink message names at most 5 candidates. Every cut is reported, none is silent. Long loops yield to the editor every 20 ms.
+- **Not limited yet:** the total number of links in a folder. 10000 notes with 1000 links each (about 60 MB of Markdown) need about 1.4 GB of memory. With 100 hostile exclude patterns, each file event costs about 27 ms.
 - **Large graphs.** The graph draws every note up to 10000 visible notes; above that it draws only the group discs and the links between them and asks for a group filter (hiding the unlinked notes also helps). At most 25 labels are shown at a time. Scan time on a large folder and the behaviour inside a real VS Code window have not been measured yet.
 - **Markdown only.** Files with other extensions are never notes, and links to them are ignored.
 - **Symlinks are skipped**, files and folders alike.

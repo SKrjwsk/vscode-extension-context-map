@@ -14,12 +14,15 @@
   --cm-border: var(--vscode-panel-border, #454545);
   --cm-surface: var(--vscode-editorWidget-background, #252526);
   --cm-focus: var(--vscode-focusBorder, #007fd4);
-  --cm-error: var(--vscode-editorError-foreground, #f14c4c);
-  --cm-button-bg: var(--vscode-button-secondaryBackground, #3a3d41);
-  --cm-button-fg: var(--vscode-button-secondaryForeground, #ffffff);
-  --cm-button-on-bg: var(--vscode-button-background, #0e639c);
-  --cm-button-on-fg: var(--vscode-button-foreground, #ffffff);
+  /* Identity palette: the accent is for problems, counters and bars only; everything else is slate. */
+  --cm-accent: #ef4444;
+  --cm-on-accent: #0f172a;
+  --cm-font: "JetBrains Mono", "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace;
+  --cm-font-size: 12px;
 }
+
+/* Light themes get the darker accent (#dc2626); dark and high contrast dark keep #ef4444. */
+body.vscode-light, body.vscode-high-contrast-light { --cm-accent: #dc2626; --cm-on-accent: #ffffff; }
 
 * { box-sizing: border-box; }
 
@@ -29,8 +32,9 @@ html, body {
   overflow: hidden;
   background: var(--cm-bg);
   color: var(--cm-fg);
-  font-family: var(--vscode-font-family, sans-serif);
-  font-size: var(--vscode-font-size, 13px);
+  font-family: var(--cm-font);
+  font-size: var(--cm-font-size);
+  line-height: 1.45;
 }
 
 [hidden] { display: none !important; }
@@ -43,6 +47,19 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 1px s
 
 #app { display: flex; flex-direction: column; height: 100%; }
 
+/* Top bar: title on the left, live counts in the accent on the right. */
+#topbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--cm-border);
+  color: var(--cm-muted);
+}
+#topTitle { font-weight: 600; color: var(--cm-fg); letter-spacing: 0.04em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#topStats { color: var(--cm-accent); font-variant-numeric: tabular-nums; letter-spacing: 0.04em; white-space: nowrap; }
+
 #toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -53,14 +70,16 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 1px s
 }
 
 #toolbar button, #legend button {
-  background: var(--cm-button-bg);
-  color: var(--cm-button-fg);
-  border: 1px solid transparent;
-  border-radius: 2px;
+  background: none;
+  color: var(--cm-fg);
+  border: 1px solid var(--cm-border);
+  border-radius: 0;
   padding: 2px 8px;
 }
+#toolbar button:hover, #legend h2 button:hover { border-color: var(--cm-muted); }
 
-#toolbar button[aria-pressed="true"] { background: var(--cm-button-on-bg); color: var(--cm-button-on-fg); }
+/* Pressed = outlined in the text colour with a faint fill; the state is carried by border and weight, not by colour. */
+#toolbar button[aria-pressed="true"] { border-color: var(--cm-fg); background: color-mix(in srgb, var(--cm-fg) 12%, transparent); }
 #toolbar button[aria-pressed="false"] { opacity: 0.6; }
 #toolbar button, #legend .group, .bar { transition: opacity 150ms ease-out, background-color 150ms ease-out; }
 
@@ -77,7 +96,7 @@ body.vscode-high-contrast #toolbar button[aria-pressed="true"] { border-color: v
   background: var(--vscode-input-background, #3c3c3c);
   color: var(--vscode-input-foreground, #cccccc);
   border: 1px solid var(--vscode-input-border, var(--cm-border));
-  border-radius: 2px;
+  border-radius: 0;
 }
 
 #edgeFilters { display: flex; gap: 4px; }
@@ -87,7 +106,7 @@ body.vscode-high-contrast #toolbar button[aria-pressed="true"] { border-color: v
   background: var(--vscode-dropdown-background, var(--vscode-input-background, #3c3c3c));
   color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground, #cccccc));
   border: 1px solid var(--vscode-dropdown-border, var(--vscode-input-border, var(--cm-border)));
-  border-radius: 2px;
+  border-radius: 0;
 }
 
 #banner {
@@ -139,7 +158,7 @@ body.vscode-high-contrast #toolbar button[aria-pressed="true"] { border-color: v
   background: var(--cm-surface);
   background: color-mix(in srgb, var(--cm-surface) 86%, transparent);
   border: 1px solid var(--cm-border);
-  border-radius: 3px;
+  border-radius: 0;
 }
 
 #legend h2 { margin: 0 0 4px; font-size: 1em; display: flex; gap: 6px; align-items: center; }
@@ -156,11 +175,13 @@ body.vscode-high-contrast #toolbar button[aria-pressed="true"] { border-color: v
   color: var(--cm-fg);
   padding: 2px 0;
 }
-#legend .group[aria-pressed="false"] { opacity: 0.4; }
+/* A hidden group is greyed out and its swatch is hollow. */
+#legend .group[aria-pressed="false"] { opacity: 0.4; color: var(--cm-muted); }
+#legend .group[aria-pressed="false"] .swatch { background: transparent !important; border: 1px solid var(--cm-muted); }
 #legend .group:hover .label { text-decoration: underline; }
 #legend .swatch { width: 10px; height: 10px; border-radius: 50%; flex: none; }
 #legend .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#legend .count { color: var(--cm-muted); font-variant-numeric: tabular-nums; }
+#legend .count { color: var(--cm-accent); font-variant-numeric: tabular-nums; }
 #legend .key { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--cm-border); color: var(--cm-muted); font-size: 0.9em; }
 
 #tooltip {
@@ -171,27 +192,28 @@ body.vscode-high-contrast #toolbar button[aria-pressed="true"] { border-color: v
   pointer-events: none;
   background: var(--vscode-editorHoverWidget-background, var(--cm-surface));
   border: 1px solid var(--vscode-editorHoverWidget-border, var(--cm-border));
-  border-radius: 3px;
+  border-radius: 0;
 }
 #tooltip b, #tooltip small { display: block; overflow-wrap: anywhere; }
 #tooltip small { color: var(--cm-muted); }
-#tooltip .issue { color: var(--cm-error); }
+#tooltip .issue { color: var(--cm-accent); }
 
-/* Thin status line over the graph: zoom, notes and links shown. */
-.hud {
+/* Thin status line at the bottom of the graph: how to use it on the left, the zoom on the right. */
+.hud, .hint {
   position: absolute;
-  right: 10px;
   bottom: 8px;
   z-index: 1;
   min-height: 1.4em; /* the fit leaves this much room below the graph, also before the first text */
   pointer-events: none;
   color: var(--cm-muted);
-  font-family: var(--vscode-editor-font-family, monospace);
-  font-size: 0.85em;
+  font-size: 0.92em;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
   text-shadow: 0 0 3px var(--cm-bg), 0 0 3px var(--cm-bg);
+  white-space: nowrap;
 }
+.hud { right: 12px; }
+.hint { left: 12px; max-width: calc(100% - 130px); overflow: hidden; text-overflow: ellipsis; }
 
 #message {
   position: absolute;
@@ -211,27 +233,29 @@ body.vscode-high-contrast #toolbar button[aria-pressed="true"] { border-color: v
   max-height: 42%;
   overflow: auto;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
   gap: 8px;
   padding: 8px 10px;
   border-top: 1px solid var(--cm-border);
 }
 .tile { position: relative; display: flex; flex-direction: column; min-width: 0; max-height: 200px; background: var(--cm-surface); border: 1px solid var(--cm-border); border-radius: 0; }
-/* Corner brackets: top left and bottom right, in the focus colour. */
-.tile::before, .tile::after { content: ""; position: absolute; width: 8px; height: 8px; border: 1px solid var(--cm-focus); pointer-events: none; }
+/* Corner brackets: top left and bottom right, in the accent colour. */
+.tile::before, .tile::after { content: ""; position: absolute; width: 8px; height: 8px; border: 1px solid var(--cm-accent); pointer-events: none; }
 .tile::before { top: -1px; left: -1px; border-right: 0; border-bottom: 0; }
 .tile::after { bottom: -1px; right: -1px; border-left: 0; border-top: 0; }
-.tile-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 8px; margin: 0; padding: 6px 10px; font-size: 1em; font-weight: 600; border-bottom: 1px solid var(--cm-border); }
-.tile-head .muted { font-weight: normal; font-size: 0.85em; }
+.tile-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 8px; margin: 0; padding: 6px 10px; font-size: 0.92em; font-weight: normal; border-bottom: 1px solid var(--cm-border); }
+.tile-label { text-transform: uppercase; letter-spacing: 0.06em; color: var(--cm-fg); }
+.tile-num { display: inline-block; margin-right: 8px; padding: 0 5px; font-weight: 600; letter-spacing: 0; background: var(--cm-accent); color: var(--cm-on-accent); }
+.tile-head .muted { font-size: 0.92em; }
 .tile-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 10px 8px; }
 .tile-body p { margin: 2px 0; overflow-wrap: anywhere; }
 .bar { display: grid; grid-template-columns: minmax(0, 1fr) 70px auto; gap: 8px; align-items: center; width: 100%; padding: 2px 0; background: none; border: 0; text-align: left; color: var(--cm-fg); }
 button.bar:hover .bar-label { text-decoration: underline; }
 .bar[aria-pressed="false"] { opacity: 0.45; }
 .bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bar .track { height: 8px; background: var(--cm-bg); border: 1px solid var(--cm-border); }
-.bar .track i { display: block; height: 100%; background: var(--cm-focus); }
-.bar-value { min-width: 2.5em; text-align: right; color: var(--cm-muted); font-variant-numeric: tabular-nums; }
+.bar .track { height: 9px; background: var(--cm-bg); border: 1px solid var(--cm-border); }
+.bar .track i { display: block; height: 100%; background: var(--cm-accent); }
+.bar-value { min-width: 2.5em; text-align: right; color: var(--cm-accent); font-variant-numeric: tabular-nums; }
 .duration-chart { display: block; width: 100%; height: 64px; margin-top: 4px; }
 .event-list { margin: 0; padding: 0; list-style: none; }
 .event { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; padding: 1px 0; white-space: nowrap; }
@@ -291,6 +315,7 @@ button.bar:hover .bar-label { text-decoration: underline; }
 <div id="previewBar"><strong>Context Map</strong><span>Static preview of the graph view on synthetic data (a fictional team handbook). Scroll to zoom, drag to pan, click a note, try the tiles.</span></div>
 <div id="previewToast" role="status" hidden></div>
 <div id="app">
+  <div id="topbar"><span id="topTitle"></span><span id="topStats" aria-hidden="true"></span></div>
   <header id="toolbar">
     <button id="folderButton" type="button" hidden></button>
     <input id="search" type="search" placeholder="Search title or path" aria-label="Search notes by title or path" autocomplete="off">
@@ -493,11 +518,14 @@ button.bar:hover .bar-label { text-decoration: underline; }
   const MAX_SCALE = 8;
   const CLICK_DISTANCE = 4;
   const SAVE_DELAY_MS = 300;
-  // Groups come largest first. The six largest get hues that stay apart also for red-green colour blindness
-  // (simulated deuteranopia and protanopia, CIELAB distance at least 16 for the first 11); groups 7-12 get
-  // darker hues in between. Warm and cool alternate. No pure red: red means "issue".
-  const GROUP_HUES = [210, 65, 140, 335, 185, 240, 25, 160, 315, 215, 135, 270];
-  const FIRST_TIER_SIZE = 6;
+  // No hue per group: notes are slate (a faint cool tint), so the accent colour keeps its meaning (problems,
+  // counters, bars) and nothing is carried by hue alone, which also makes the view colour-blind safe. Groups
+  // come largest first and cycle through lightness steps that alternate bright and dim, so neighbours in the
+  // list differ most; the second lap is shifted a little. What really tells groups apart is the disc each one
+  // sits in, its label pill and the legend, never the lightness alone.
+  const SLATE_HUE = 215;
+  const LIGHTNESS_STEPS = 6;
+  const SECOND_LAP_SHIFT = 4; // lightness points towards the background for groups 7 to 12
   const MIN_NODE_RADIUS = 1.5; // on-screen pixels at zoom 1
   const MAX_NODE_RADIUS = 7;
   const NODE_ZOOM_MIN = 0.55; // nodes grow with sqrt(zoom) between these factors, so they never become blobs
@@ -542,6 +570,7 @@ button.bar:hover .bar-label { text-decoration: underline; }
   const LABEL_GAP = 3; // free screen pixels around every label
   const SMALL_DISC_RADIUS = 40; // screen pixels: a smaller group disc gets a short label in its middle
   const MAX_TITLE_CHARACTERS = 30;
+  const PILL_CORNER_RADIUS = 2; // screen pixels; squared-off labels, like the tiles
   const FIT_MARGIN = 1.12; // share of the view the graph may fill is 1 / FIT_MARGIN
   const FIT_PADDING = 30;
   const DIMMED_NOTE_ALPHA = 0.14;
@@ -551,11 +580,12 @@ button.bar:hover .bar-label { text-decoration: underline; }
   const SETTLE_START_SCALE = 0.82;
   const ISSUE_MARK_FULL_ZOOM = 1.2; // issue rings and dead-link stubs reach full size and strength at this zoom
   const ISSUE_MARK_MIN_ALPHA = 0.4;
+  const ISSUE_GLOW_FACTOR = 0.22; // strength of the wide stroke under an issue ring, so problems glow
   const RECENCY_FADE_MS = 220; // dimming of the notes outside the chosen window
   const OUTSIDE_WINDOW_ALPHA = 0.1; // notes and edges that did not change within the window
   const OUTSIDE_EDGE_FACTOR = 0.2;
   const RECENT_EDGE_FACTOR = 1.5; // edges between notes that changed within the window
-  const RECENT_HALO_ALPHA = 0.3;
+  const RECENT_HALO_ALPHA = 0.42;
   const RECENT_HALO_RADIUS = 2.6; // in note radii
   const RECENT_CORE_RADIUS = 0.45;
   const RECENT_CORE_MIN_SCREEN_RADIUS = 1.2; // a core smaller than this on screen only adds noise
@@ -594,12 +624,17 @@ button.bar:hover .bar-label { text-decoration: underline; }
     folderButton: byId('folderButton'),
     scanStatus: byId('scanStatus'),
     tiles: byId('tiles'),
+    topTitle: byId('topTitle'),
+    topStats: byId('topStats'),
   };
   const context = dom.canvas.getContext('2d');
-  // Thin status line over the graph (zoom, notes and links shown); the panel says the same to screen readers.
+  // Thin status line at the bottom of the graph: how to use it on the left, the zoom on the right. The counts
+  // (notes, links, issues) are in the top bar; the panel says the same to screen readers.
+  dom.hint = element('div', 'hint', 'drag · wheel = zoom · click = select · double-click = open');
   dom.hud = element('div', 'hud');
+  dom.hint.setAttribute('aria-hidden', 'true');
   dom.hud.setAttribute('aria-hidden', 'true');
-  dom.stage.append(dom.hud);
+  dom.stage.append(dom.hint, dom.hud);
 
   const state = {
     graph: null,
@@ -641,6 +676,7 @@ button.bar:hover .bar-label { text-decoration: underline; }
     needsFit: false,
     autoFit: false, // the view still shows the last Fit; it is refitted when the stage is resized
     shownEdgeCount: 0,
+    shownIssueCount: 0,
     focus: { from: 0, to: 0, startedAt: 0, set: null, anchor: -1 }, // dimming of the rest around the selection, animated
     frameFocus: 0, // focus.amount for the frame being drawn
     viewAnimation: null, // { from, to, startedAt, duration } while the view glides to a target
@@ -649,6 +685,7 @@ button.bar:hover .bar-label { text-decoration: underline; }
     textWidths: new Map(), // label text -> width in pixels for the current font
     vignette: null, // cached background gradient for the current size
     hudText: '',
+    topStatsText: '',
     changed: { window: null, strength: null, from: 0, to: 0, startedAt: 0 }, // chosen window; strength per note, see recency.strengthOf
     frameRecency: 0, // how far the window is applied in the frame being drawn (0 to 1, animated)
     ticker: null, // { id, interval } while a window is chosen and the page is visible
@@ -692,18 +729,20 @@ button.bar:hover .bar-label { text-decoration: underline; }
     return classes.contains('vscode-light') ? 'light' : 'dark';
   }
 
+  // Lightness steps per theme kind: bright on dark backgrounds, dark on light ones. `bright` is the strongest
+  // tone against the background (selection, hover, watcher pulses); `hotEdge` the links of the selected note.
   const PALETTE_SHAPE = {
-    dark: { saturation: 78, lightness: 62, secondTier: [70, 50], additive: true, discFill: DISC_FILL_ALPHA.dark, vignette: true, hotEdge: 'rgba(255, 220, 160, 0.9)' },
-    light: { saturation: 72, lightness: 38, secondTier: [68, 32], additive: false, discFill: DISC_FILL_ALPHA.light, vignette: false, hotEdge: 'rgba(180, 83, 9, 0.9)' },
-    highContrastDark: { saturation: 95, lightness: 72, secondTier: [90, 64], additive: true, discFill: 0, vignette: false, hotEdge: 'rgba(255, 230, 180, 1)' },
-    highContrastLight: { saturation: 95, lightness: 24, secondTier: [90, 20], additive: false, discFill: 0, vignette: false, hotEdge: 'rgba(120, 53, 15, 1)' },
+    dark: { saturation: 14, lightness: [76, 54, 65, 84, 46, 59], secondLapShift: -SECOND_LAP_SHIFT, additive: true, discFill: DISC_FILL_ALPHA.dark, vignette: true, bright: '#ffffff', hotEdge: 'rgba(255, 255, 255, 0.92)' },
+    light: { saturation: 16, lightness: [28, 54, 40, 18, 62, 46], secondLapShift: SECOND_LAP_SHIFT, additive: false, discFill: DISC_FILL_ALPHA.light, vignette: false, bright: '#0f172a', hotEdge: 'rgba(15, 23, 42, 0.9)' },
+    highContrastDark: { saturation: 8, lightness: [88, 62, 75, 96, 54, 68], secondLapShift: -SECOND_LAP_SHIFT, additive: true, discFill: 0, vignette: false, bright: '#ffffff', hotEdge: 'rgba(255, 255, 255, 1)' },
+    highContrastLight: { saturation: 10, lightness: [16, 44, 30, 8, 52, 36], secondLapShift: SECOND_LAP_SHIFT, additive: false, discFill: 0, vignette: false, bright: '#000000', hotEdge: 'rgba(0, 0, 0, 1)' },
   };
 
   function paletteOf(shape) {
-    const [secondSaturation, secondLightness] = shape.secondTier;
-    return GROUP_HUES.map((hue, index) =>
-      index < FIRST_TIER_SIZE ? `hsl(${hue}, ${shape.saturation}%, ${shape.lightness}%)` : `hsl(${hue}, ${secondSaturation}%, ${secondLightness}%)`
-    );
+    return Array.from({ length: 2 * LIGHTNESS_STEPS }, (_, index) => {
+      const lightness = shape.lightness[index % LIGHTNESS_STEPS] + (index < LIGHTNESS_STEPS ? 0 : shape.secondLapShift);
+      return `hsl(${SLATE_HUE}, ${shape.saturation}%, ${lightness}%)`;
+    });
   }
 
   function readTheme() {
@@ -717,10 +756,11 @@ button.bar:hover .bar-label { text-decoration: underline; }
       surface: read('--vscode-editorWidget-background', '#252526'),
       border: read('--vscode-panel-border', '#454545'),
       focus: read('--vscode-focusBorder', '#007fd4'),
-      error: read('--vscode-editorError-foreground', '#f14c4c'),
-      font: read('--vscode-font-family', 'sans-serif'),
-      fontSize: parseFloat(read('--vscode-font-size', '13')) || 13,
+      accent: read('--cm-accent', '#ef4444'),
+      font: read('--cm-font', 'monospace'),
+      fontSize: parseFloat(read('--cm-font-size', '12')) || 12,
       additive: shape.additive, // glowing blend on dark backgrounds only; on light ones it would wash out
+      bright: shape.bright,
       hotEdge: shape.hotEdge,
       discFill: shape.discFill, // translucent fill of each group disc; none in high contrast, where only the outline is drawn
       vignette: shape.vignette,
@@ -899,18 +939,34 @@ button.bar:hover .bar-label { text-decoration: underline; }
     recomputeMatches();
     recomputeHighlight();
     countShownEdges();
+    countShownIssues();
   }
 
   function countShownEdges() {
     state.shownEdgeCount = state.graph.edges.filter(([from, to, type]) => state.visible[from] === 1 && state.visible[to] === 1 && isEdgeTypeShown(type)).length;
   }
 
+  // Issues of the rules that are not switched off in the Issues tile; the rules themselves come from the settings.
+  function countShownIssues() {
+    state.shownIssueCount = statsOf(state.graph).issuesByRule.reduce((sum, row) => sum + (isRuleShown(row.rule) ? toCount(row.count) : 0), 0);
+  }
+
   function renderHud() {
-    const count = (value) => value.toLocaleString('en');
-    const text = `zoom ${state.view.scale.toFixed(2)}\u00d7 \u00b7 ${count(state.visibleCount)} notes \u00b7 ${count(state.shownEdgeCount)} links`;
+    const text = `zoom ${state.view.scale.toFixed(2)}\u00d7`;
     if (text !== state.hudText) {
       state.hudText = text;
       dom.hud.textContent = text;
+    }
+    renderTopStats();
+  }
+
+  // Top bar, right side: what is shown now (notes and links after the filters, issues of the enabled rules).
+  function renderTopStats() {
+    const count = (value) => value.toLocaleString('en');
+    const text = `${count(state.visibleCount)} NOTES \u00b7 ${count(state.shownEdgeCount)} LINKS \u00b7 ${count(state.shownIssueCount)} ISSUES`;
+    if (text !== state.topStatsText) {
+      state.topStatsText = text;
+      dom.topStats.textContent = text;
     }
   }
 
@@ -1645,12 +1701,12 @@ button.bar:hover .bar-label { text-decoration: underline; }
         }
         return paths.get(rounded);
       },
-      stroke(colour, widthInPixels, dash) {
+      stroke(colour, widthInPixels, dash, alphaFactor = 1) {
         context.strokeStyle = colour;
         context.lineWidth = widthInPixels / state.view.scale;
         context.setLineDash(dash || []);
         for (const [alpha, path] of paths) {
-          context.globalAlpha = alpha;
+          context.globalAlpha = alpha * alphaFactor;
           context.stroke(path);
         }
         context.setLineDash([]);
@@ -1693,8 +1749,8 @@ button.bar:hover .bar-label { text-decoration: underline; }
       mark.moveTo(endX - cross, endY + cross);
       mark.lineTo(endX + cross, endY - cross);
     });
-    stubs.stroke(state.theme.error, 1, [2 / state.view.scale, 2 / state.view.scale]);
-    crosses.stroke(state.theme.error, 1);
+    stubs.stroke(state.theme.accent, 1, [2 / state.view.scale, 2 / state.view.scale]);
+    crosses.stroke(state.theme.accent, 1);
   }
 
   // Unlinked notes are quiet, unless they changed within the chosen window: then they are as bright as the rest.
@@ -1715,7 +1771,7 @@ button.bar:hover .bar-label { text-decoration: underline; }
     const { notes } = state.graph;
     const bounds = visibleWorldBounds();
     const recentWindowApplied = state.changed.strength !== null && state.frameRecency > 0;
-    setBlend(state.levels.overview < 0.5); // zoomed out, additive dots would melt a dense core into white and lose the group hue
+    setBlend(false); // slate dots: additive blending would melt overlapping notes into white and erase the lightness steps
     notes.forEach((note, index) => {
       if (state.visible[index] !== 1 || !isNoteInBounds(note, bounds)) {
         return;
@@ -1750,10 +1806,13 @@ button.bar:hover .bar-label { text-decoration: underline; }
     drawSelectionRings();
   }
 
-  // A soft halo in the group colour around a note that changed within the window; the newer, the stronger.
+  // Recent notes versus group lightness: groups are slate tones, so "changed within the window" is not told by
+  // lightness but by form and colour: an accent-tinted halo around the note plus a bright core in the middle.
+  // Notes outside the window step back to a low alpha, so even a bright group stays quieter than a recent note.
+  // A soft halo around a note that changed within the window; the newer, the stronger.
   // Additive on dark themes, plain translucent on light ones, so it shows on both.
   function drawRecentHalo(note, index, radius) {
-    context.fillStyle = groupColour(note.group);
+    context.fillStyle = state.theme.accent;
     context.globalAlpha = RECENT_HALO_ALPHA * state.frameRecency * state.changed.strength[index] * dimmedAlpha(index);
     const reach = radius * RECENT_HALO_RADIUS;
     if (reach * state.view.scale <= SQUARE_DOT_MAX_RADIUS * RECENT_HALO_RADIUS) {
@@ -1765,13 +1824,13 @@ button.bar:hover .bar-label { text-decoration: underline; }
     context.fill();
   }
 
-  // A neutral core (the text colour: light on dark themes, dark on light ones), so brightness changes and the hue does not.
+  // The strongest tone against the background (white on dark themes, near black on light ones): the core stays readable on the halo.
   function drawRecentCore(note, index, radius) {
     const core = radius * RECENT_CORE_RADIUS;
     if (core * state.view.scale < RECENT_CORE_MIN_SCREEN_RADIUS) {
       return;
     }
-    context.fillStyle = state.theme.foreground;
+    context.fillStyle = state.theme.bright;
     context.globalAlpha = state.frameRecency * state.changed.strength[index] * dimmedAlpha(index);
     context.beginPath();
     context.arc(note.x, note.y, core, 0, Math.PI * 2);
@@ -1799,7 +1858,8 @@ button.bar:hover .bar-label { text-decoration: underline; }
         addRing(indexRings.at(alpha), note, radius + 1.5 / state.view.scale);
       }
     });
-    issueRings.stroke(state.theme.error, 0.6 + 0.6 * markScale);
+    issueRings.stroke(state.theme.accent, 3 + 3 * markScale, null, ISSUE_GLOW_FACTOR); // soft glow under the ring
+    issueRings.stroke(state.theme.accent, 0.6 + 0.6 * markScale);
     indexRings.stroke(state.theme.foreground, 0.8);
   }
 
@@ -1825,12 +1885,19 @@ button.bar:hover .bar-label { text-decoration: underline; }
       const progress = (now - pulse.startedAt) / PULSE_MS;
       const growth = prefersReducedMotion() ? 8 : 6 + 20 * progress;
       context.globalAlpha = prefersReducedMotion() ? 1 : 1 - progress;
-      strokeRing(state.graph.notes[pulse.index], worldRadius(pulse.index) + growth / state.view.scale, state.theme.focus, 2);
+      strokeRing(state.graph.notes[pulse.index], worldRadius(pulse.index) + growth / state.view.scale, state.theme.bright, 2);
     }
     context.globalAlpha = 1;
     if (state.pulses.length > 0) {
       requestDraw();
     }
+  }
+
+  function fillDot(note, radius, colour) {
+    context.fillStyle = colour;
+    context.beginPath();
+    context.arc(note.x, note.y, radius, 0, Math.PI * 2);
+    context.fill();
   }
 
   function strokeRing(note, radius, colour, widthInPixels) {
@@ -1862,7 +1929,8 @@ button.bar:hover .bar-label { text-decoration: underline; }
       strokeRing(notes[state.hovered], worldRadius(state.hovered) + 5 / state.view.scale, state.theme.foreground, 1.2);
     }
     if (state.selected >= 0) {
-      const ringColour = state.listFocused ? state.theme.focus : state.theme.foreground;
+      const ringColour = state.listFocused ? state.theme.focus : state.theme.bright;
+      fillDot(notes[state.selected], worldRadius(state.selected), state.theme.bright);
       strokeRing(notes[state.selected], worldRadius(state.selected) + 6 / state.view.scale, ringColour, 2);
     }
   }
@@ -1900,7 +1968,7 @@ button.bar:hover .bar-label { text-decoration: underline; }
   // Screen boxes of the legend and the status line: labels are never placed under them.
   function coveredAreas() {
     const canvasBox = dom.canvas.getBoundingClientRect();
-    return [dom.legend, dom.hud]
+    return [dom.legend, dom.hint, dom.hud]
       .filter((node) => node.offsetWidth > 0)
       .map((node) => {
         const box = node.getBoundingClientRect();
@@ -1950,7 +2018,7 @@ button.bar:hover .bar-label { text-decoration: underline; }
     context.lineWidth = 1;
     context.beginPath();
     if (context.roundRect) {
-      context.roundRect(box.left, box.top, box.right - box.left, height, height / 2);
+      context.roundRect(box.left, box.top, box.right - box.left, height, PILL_CORNER_RADIUS);
     } else {
       context.rect(box.left, box.top, box.right - box.left, height);
     }
@@ -2459,6 +2527,7 @@ button.bar:hover .bar-label { text-decoration: underline; }
     renderBanner();
     renderMessage();
     renderFolderButton();
+    renderTopTitle();
     renderNoteList();
     renderChangedSelect();
     renderTiles();
@@ -2469,6 +2538,10 @@ button.bar:hover .bar-label { text-decoration: underline; }
     dom.folderButton.hidden = !multi;
     dom.folderButton.textContent = `Folder: ${displayText(state.graph.folderName)}`;
     dom.folderButton.setAttribute('title', 'Choose another workspace folder');
+  }
+
+  function renderTopTitle() {
+    dom.topTitle.textContent = `CONTEXT MAP \u00b7 ${displayText(state.graph.folderName)}`;
   }
 
   function renderBanner() {
@@ -2568,7 +2641,7 @@ button.bar:hover .bar-label { text-decoration: underline; }
     heading.append(element('span', '', 'Groups'), all, none);
     dom.legend.append(heading);
     state.graph.groups.forEach((group, index) => dom.legend.append(legendGroupButton(group, index)));
-    dom.legend.append(element('div', 'key', 'Red ring: issue. Dashed red stub: dead link. Double-click a note to open it.'));
+    dom.legend.append(element('div', 'key', 'Red ring: issue. Dashed red stub: dead link.'));
   }
 
   function setAllGroups(show) {
@@ -2637,10 +2710,16 @@ button.bar:hover .bar-label { text-decoration: underline; }
     return Number.isFinite(timestamp) ? new Date(timestamp).toTimeString().slice(0, 8) : '';
   }
 
+  let tileCount = 0;
+
+  // The header has a numbered badge (01, 02, ...); the capitals come from the style sheet.
   function buildTile(title, subtitle) {
+    tileCount++;
     const tile = element('section', 'tile');
     const heading = element('h2', 'tile-head');
-    heading.append(element('span', 'tile-title', title), element('span', 'muted', subtitle));
+    const label = element('span', 'tile-label');
+    label.append(element('b', 'tile-num', String(tileCount).padStart(2, '0')), element('span', 'tile-title', title));
+    heading.append(label, element('span', 'muted', subtitle));
     const body = element('div', 'tile-body');
     tile.append(heading, body);
     dom.tiles.append(tile);
@@ -2707,6 +2786,7 @@ button.bar:hover .bar-label { text-decoration: underline; }
     } else {
       state.hiddenRules.add(rule);
     }
+    countShownIssues();
     renderIssuesTile();
     scheduleSave();
     requestDraw();
@@ -2819,8 +2899,8 @@ button.bar:hover .bar-label { text-decoration: underline; }
     chart.moveTo(0, height - 0.5);
     chart.lineTo(width, height - 0.5);
     chart.stroke();
-    chart.strokeStyle = state.theme.focus;
-    chart.fillStyle = state.theme.focus;
+    chart.strokeStyle = state.theme.accent;
+    chart.fillStyle = state.theme.accent;
     chart.lineWidth = 1.5;
     chart.beginPath();
     durations.forEach((row, position) => {

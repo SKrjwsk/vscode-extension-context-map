@@ -331,7 +331,7 @@ async function buildPayload() {
   const settings = normalizeSettings({});
   const parsed = notes.map((note) => parseNote({ path: note.path, bytes: Buffer.from(markdownOf(note), 'utf8') }, settings));
   const graph = buildGraph({ rootName: FOLDER_NAME, notes: parsed, settings, complete: true });
-  const issues = computeIssues(graph, settings);
+  const { issues } = await computeIssues(graph, settings);
   const layout = await computeLayout(graph);
 
   const ages = noteAges(notes, unlinked);
