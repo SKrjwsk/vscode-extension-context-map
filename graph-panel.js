@@ -79,6 +79,7 @@ function buildHtml({ nonce, cspSource, scriptUri, recencyUri, styleUri }) {
     <input id="search" type="search" placeholder="Search title or path" aria-label="Search notes by title or path" autocomplete="off">
     <span id="matchCount" class="muted" aria-live="polite"></span>
     <div id="edgeFilters" role="group" aria-label="Link types"></div>
+    <button id="unlinkedButton" type="button" aria-pressed="true" title="Show or hide the notes without any link">Unlinked notes</button>
     <label id="changedLabel" for="changedWindow">Changed:</label>
     <select id="changedWindow"></select>
     <button id="fitButton" type="button">Fit</button>
@@ -189,9 +190,10 @@ function buildGraphPayload({ folderKey, folderCount, view, layout }) {
     banner: graph.complete ? null : partialScanText(view.maxFiles),
     edgeTypes: EDGE_TYPES,
     groups: graph.groups.map((group) => {
-      const position = positionOfGroup.get(group.id) || { x: 0, y: 0 };
-      return { id: group.id, label: group.label, count: group.notes.length, x: position.x, y: position.y };
+      const position = positionOfGroup.get(group.id) || { x: 0, y: 0, radius: 0, coreRadius: 0 };
+      return { id: group.id, label: group.label, count: group.notes.length, x: position.x, y: position.y, radius: position.radius, coreRadius: position.coreRadius };
     }),
+    subgroups: (layout.subgroups || []).map((subgroup) => ({ ...subgroup, group: groupIndexById.get(subgroup.group) })),
     notes: graph.notes.map((note, index) => {
       const found = issuesByNote.get(note.path) || { rules: [], deadLinks: 0 };
       return {
@@ -207,6 +209,7 @@ function buildGraphPayload({ folderKey, folderCount, view, layout }) {
         deadLinks: found.deadLinks,
         x: layout.notes[index].x,
         y: layout.notes[index].y,
+        subgroup: layout.notes[index].subgroup,
       };
     }),
     edges: buildEdges(graph, indexByPath),

@@ -19,20 +19,46 @@
   const MAX_NODE_RADIUS = 7;
   const NODE_ZOOM_MIN = 0.55; // nodes grow with sqrt(zoom) between these factors, so they never become blobs
   const NODE_ZOOM_MAX = 1.6;
+  const UNLINKED_RADIUS = 1.1; // notes without any link: smaller ...
+  const UNLINKED_ALPHA = 0.35; // ... and quieter, unless they changed within the chosen window
   const HALO_MIN_RADIUS = 4; // larger notes get a faint halo
-  const EDGE_ALPHA = 0.22;
-  const CROSS_GROUP_EDGE_ALPHA = 0.07; // long links between groups stay a faint background
+  const HALO_ALPHA = 0.14;
+  const EDGE_ALPHA = 0.32;
+  const EDGE_WIDTH = 0.8; // screen pixels
+  const CROSS_GROUP_EDGE_ALPHA = 0.1; // single links between groups, drawn only zoomed in; zoomed out they are bundles
   const FADED_EDGE_ALPHA = 0.04;
   const MIN_EDGE_SCREEN_LENGTH = 2; // edges shorter than this many screen pixels are skipped: they would be a dot under their own endpoints
-  const MAX_FAINT_EDGES = 1000; // zoomed out, only this many links between groups are drawn (an even sample); they are long, so they dominate the cost
-  const FAINT_EDGES_FULL_ZOOM = 1; // at or above this zoom all links between groups are drawn (those off screen are skipped anyway)
   const SQUARE_DOT_MAX_RADIUS = 2.5; // notes with a smaller on-screen radius are filled as squares, which is much cheaper than arcs
   const CULL_MARGIN = 24; // screen pixels around the view inside which notes and edges are still drawn
-  const TITLE_ZOOM = 1.5; // note titles appear only at or above this zoom
-  const INDEX_TITLE_ZOOM = 0.8;
-  const MAX_TITLE_LABELS = 60; // per frame, plus the selection, hover, neighbours and matches
-  const MAX_NEIGHBOUR_LABELS = 40;
-  const MAX_TITLE_CHARACTERS = 36;
+  // Semantic zoom. Zoomed out (overview): group discs and link bundles between them, no single links.
+  // In between: sub-folder halos and labels, the links of hubs. Zoomed in (detail): every link and note titles.
+  // Each level fades in over a zoom band, so the change is smooth.
+  const OVERVIEW_FADE_ZOOM = [0.4, 0.7]; // overview fully shown below the first value, gone above the second
+  const DETAIL_FADE_ZOOM = [1, 1.8]; // detail starts at the first value, fully shown from the second
+  const HUB_SHARE = 0.05; // the best-linked 5 % of the linked notes are hubs ...
+  const MIN_HUB_DEGREE = 3; // ... with at least this many links
+  const BUNDLE_ALPHA = 0.32;
+  const BUNDLE_MIN_WIDTH = 1.5; // screen pixels for one link between two groups ...
+  const BUNDLE_WIDTH_PER_LINK = 1.1; // ... plus this times the square root of the number of links ...
+  const BUNDLE_MAX_WIDTH = 12; // ... up to this
+  const BUNDLE_MIDDLE_SHARE = 0.35; // bundles step back in the middle level, where the links of hubs show
+  const BUNDLE_BEND = 0.12; // bundles curve sideways by this share of their length, so they do not cross the middle of other discs
+  const DISC_FILL_ALPHA = { dark: 0.07, light: 0.06 };
+  const DISC_EDGE_ALPHA = 0.3;
+  const SUBGROUP_HALO_ALPHA = 0.06;
+  const MIN_SUBGROUP_LINKED = 2; // a sub-folder with fewer linked notes gets no halo and no label ...
+  const MIN_SUBGROUP_SHARE = 0.02; // ... nor one with less than this share of its group's linked notes
+  // Labels: at most MAX_LABELS per frame (group pills, sub-folders and note titles together), most important
+  // first (hover and selection, search matches, neighbours of the selection, groups, sub-folders, hubs, the rest),
+  // each placed only where it covers no other label, the legend or the status line.
+  const MAX_LABELS = 25;
+  const MAX_LABEL_ATTEMPTS = 300; // candidates tried per frame, so a crowded view does not measure thousands of titles
+  const HUB_TITLE_ZOOM = 0.7; // hub titles appear at or above this zoom ...
+  const TITLE_ZOOM = 1.6; // ... other note titles at or above this one
+  const SUBGROUP_LABEL_MIN_WEIGHT = 0.35; // sub-folder labels while the middle level is at least this strong
+  const LABEL_GAP = 3; // free screen pixels around every label
+  const SMALL_DISC_RADIUS = 40; // screen pixels: a smaller group disc gets a short label in its middle
+  const MAX_TITLE_CHARACTERS = 30;
   const FIT_MARGIN = 1.12; // share of the view the graph may fill is 1 / FIT_MARGIN
   const FIT_PADDING = 30;
   const DIMMED_NOTE_ALPHA = 0.14;
@@ -42,7 +68,6 @@
   const SETTLE_START_SCALE = 0.82;
   const ISSUE_MARK_FULL_ZOOM = 1.2; // issue rings and dead-link stubs reach full size and strength at this zoom
   const ISSUE_MARK_MIN_ALPHA = 0.4;
-  const CLUSTER_GLOW_ALPHA = { dark: 0.1, light: 0.06 };
   const RECENCY_FADE_MS = 220; // dimming of the notes outside the chosen window
   const OUTSIDE_WINDOW_ALPHA = 0.1; // notes and edges that did not change within the window
   const OUTSIDE_EDGE_FACTOR = 0.2;
@@ -82,6 +107,7 @@
     matchCount: byId('matchCount'),
     edgeFilters: byId('edgeFilters'),
     fitButton: byId('fitButton'),
+    unlinkedButton: byId('unlinkedButton'),
     folderButton: byId('folderButton'),
     scanStatus: byId('scanStatus'),
     tiles: byId('tiles'),
@@ -96,8 +122,15 @@
     graph: null,
     adjacency: [], // per note: [{ other, type }] (both directions)
     radii: [], // nominal on-screen radius per note at zoom 1; see worldRadius()
-    titleOrder: [], // note indexes by in-degree, highest first: the order titles compete for room
+    titleOrder: [], // note indexes by number of links, highest first: the order titles compete for room
+    degrees: [], // per note: incoming plus outgoing links (distinct notes)
+    hubDegree: Infinity, // a note with at least this many links is a hub
+    groupLinked: [], // per group: number of notes with at least one link
+    groupOrder: [], // group indexes, largest first: the order group labels compete for room
     edgeBuckets: [],
+    bundles: [], // per pair of groups with links between them: { a, b, countByType }
+    showUnlinked: true, // notes without any link are drawn (quietly) or left out
+    subgroupHalos: [], // sub-folders of the shown groups that get a halo and a label
     hiddenGroupIds: new Set(),
     hiddenEdgeTypes: new Set(),
     hiddenRules: new Set(), // view-only filter of the issue marks; never written to settings
@@ -128,7 +161,9 @@
     focus: { from: 0, to: 0, startedAt: 0, set: null, anchor: -1 }, // dimming of the rest around the selection, animated
     frameFocus: 0, // focus.amount for the frame being drawn
     viewAnimation: null, // { from, to, startedAt, duration } while the view glides to a target
-    groupExtents: [], // per group: radius in world units that holds most of its notes, for the cluster glow
+    groupRadii: [], // per group: { outer, core } disc radii in world units
+    levels: { overview: 0, middle: 0, detail: 1 }, // semantic zoom weights of the frame being drawn
+    textWidths: new Map(), // label text -> width in pixels for the current font
     vignette: null, // cached background gradient for the current size
     hudText: '',
     changed: { window: null, strength: null, from: 0, to: 0, startedAt: 0 }, // chosen window; strength per note, see recency.strengthOf
@@ -175,10 +210,10 @@
   }
 
   const PALETTE_SHAPE = {
-    dark: { saturation: 78, lightness: 62, secondTier: [70, 50], additive: true, glow: CLUSTER_GLOW_ALPHA.dark, vignette: true, hotEdge: 'rgba(255, 220, 160, 0.9)' },
-    light: { saturation: 72, lightness: 38, secondTier: [68, 32], additive: false, glow: CLUSTER_GLOW_ALPHA.light, vignette: false, hotEdge: 'rgba(180, 83, 9, 0.9)' },
-    highContrastDark: { saturation: 95, lightness: 72, secondTier: [90, 64], additive: true, glow: 0, vignette: false, hotEdge: 'rgba(255, 230, 180, 1)' },
-    highContrastLight: { saturation: 95, lightness: 24, secondTier: [90, 20], additive: false, glow: 0, vignette: false, hotEdge: 'rgba(120, 53, 15, 1)' },
+    dark: { saturation: 78, lightness: 62, secondTier: [70, 50], additive: true, discFill: DISC_FILL_ALPHA.dark, vignette: true, hotEdge: 'rgba(255, 220, 160, 0.9)' },
+    light: { saturation: 72, lightness: 38, secondTier: [68, 32], additive: false, discFill: DISC_FILL_ALPHA.light, vignette: false, hotEdge: 'rgba(180, 83, 9, 0.9)' },
+    highContrastDark: { saturation: 95, lightness: 72, secondTier: [90, 64], additive: true, discFill: 0, vignette: false, hotEdge: 'rgba(255, 230, 180, 1)' },
+    highContrastLight: { saturation: 95, lightness: 24, secondTier: [90, 20], additive: false, discFill: 0, vignette: false, hotEdge: 'rgba(120, 53, 15, 1)' },
   };
 
   function paletteOf(shape) {
@@ -204,11 +239,12 @@
       fontSize: parseFloat(read('--vscode-font-size', '13')) || 13,
       additive: shape.additive, // glowing blend on dark backgrounds only; on light ones it would wash out
       hotEdge: shape.hotEdge,
-      glow: shape.glow, // soft light under each cluster; none in high contrast
+      discFill: shape.discFill, // translucent fill of each group disc; none in high contrast, where only the outline is drawn
       vignette: shape.vignette,
       palette: paletteOf(shape),
     };
     state.vignette = null;
+    state.textWidths.clear();
   }
 
   function groupColour(groupIndex) {
@@ -230,7 +266,14 @@
     );
   }
 
+  function isLinked(note) {
+    return note.inDegree + note.outDegree > 0;
+  }
+
   function noteRadius(note) {
+    if (!isLinked(note)) {
+      return UNLINKED_RADIUS;
+    }
     const grown = MIN_NODE_RADIUS + Math.sqrt(note.inDegree) * 1.3 + (note.isIndex ? 1 : 0);
     return Math.min(MAX_NODE_RADIUS, grown);
   }
@@ -245,8 +288,48 @@
     const count = graph.notes.length;
     state.adjacency = graph.notes.map(() => []);
     state.radii = graph.notes.map(noteRadius);
-    state.titleOrder = graph.notes.map((_, index) => index).sort((a, b) => graph.notes[b].inDegree - graph.notes[a].inDegree || a - b);
-    state.edgeBuckets = [];
+    state.degrees = graph.notes.map((note) => note.inDegree + note.outDegree);
+    state.hubDegree = hubDegreeOf(state.degrees);
+    state.titleOrder = graph.notes.map((_, index) => index).sort((a, b) => state.degrees[b] - state.degrees[a] || a - b);
+    state.groupLinked = graph.groups.map(() => 0);
+    graph.notes.forEach((note) => {
+      state.groupLinked[note.group] += isLinked(note) ? 1 : 0;
+    });
+    state.groupOrder = graph.groups.map((_, index) => index).sort((a, b) => graph.groups[b].count - graph.groups[a].count || a - b);
+    graph.subgroups = validSubgroups(graph);
+    state.edgeBuckets = indexEdges(graph);
+    state.bundles = indexBundles(graph);
+    state.groupRadii = graph.groups.map((group, groupIndex) => groupRadii(graph, group, groupIndex));
+  }
+
+  // Sub-folders from the layout; anything malformed is dropped (the payload is data, not trusted code).
+  function validSubgroups(graph) {
+    const list = Array.isArray(graph.subgroups) ? graph.subgroups : [];
+    return list.filter(
+      (subgroup) =>
+        subgroup !== null &&
+        typeof subgroup === 'object' &&
+        typeof subgroup.label === 'string' &&
+        Number.isInteger(subgroup.group) &&
+        subgroup.group >= 0 &&
+        subgroup.group < graph.groups.length &&
+        [subgroup.x, subgroup.y, subgroup.radius, subgroup.linked].every(Number.isFinite)
+    );
+  }
+
+  // The degree from which a note counts as a hub: the best-linked HUB_SHARE of the linked notes.
+  function hubDegreeOf(degrees) {
+    const linked = degrees.filter((degree) => degree > 0).sort((a, b) => b - a);
+    if (linked.length === 0) {
+      return Infinity;
+    }
+    return Math.max(MIN_HUB_DEGREE, linked[Math.floor(linked.length * HUB_SHARE)]);
+  }
+
+  // Edges grouped by what they share when drawn: source group, link type, between groups or not, and
+  // whether a hub is at one end (strong) or not (weak, drawn only zoomed in).
+  function indexEdges(graph) {
+    const count = graph.notes.length;
     const buckets = new Map();
     graph.edges.forEach(([from, to, type], edgeIndex) => {
       if (!(from < count && to < count)) {
@@ -255,27 +338,54 @@
       state.adjacency[from].push({ other: to, type });
       state.adjacency[to].push({ other: from, type });
       const crossGroup = graph.notes[from].group !== graph.notes[to].group;
-      const key = (graph.notes[from].group * graph.edgeTypes.length + type) * 2 + (crossGroup ? 1 : 0);
+      const strong = Math.max(state.degrees[from], state.degrees[to]) >= state.hubDegree;
+      const key = [graph.notes[from].group, type, crossGroup, strong].join(':');
       if (!buckets.has(key)) {
-        buckets.set(key, { type, group: graph.notes[from].group, crossGroup, edges: [] });
+        buckets.set(key, { type, group: graph.notes[from].group, crossGroup, strong, edges: [] });
       }
       buckets.get(key).edges.push(edgeIndex);
     });
-    state.edgeBuckets = [...buckets.values()];
-    state.groupExtents = graph.groups.map((group, groupIndex) => groupExtent(graph, group, groupIndex));
+    return [...buckets.values()];
   }
 
-  // Root mean square distance of a group's notes from its group node: the radius of the cluster glow.
-  function groupExtent(graph, group, groupIndex) {
-    let sum = 0;
-    let count = 0;
+  // Number of links per pair of groups and link type, for the bundles drawn zoomed out.
+  function indexBundles(graph) {
+    const bundles = new Map();
+    for (const [from, to, type] of graph.edges) {
+      const first = graph.notes[from] && graph.notes[from].group;
+      const second = graph.notes[to] && graph.notes[to].group;
+      if (first === undefined || second === undefined || first === second) {
+        continue;
+      }
+      const a = Math.min(first, second);
+      const b = Math.max(first, second);
+      const key = a * graph.groups.length + b;
+      if (!bundles.has(key)) {
+        bundles.set(key, { a, b, countByType: graph.edgeTypes.map(() => 0) });
+      }
+      bundles.get(key).countByType[type]++;
+    }
+    return [...bundles.values()];
+  }
+
+  // Outer and core radius of a group disc, from the layout; the farthest note as a fallback.
+  function groupRadii(graph, group, groupIndex) {
+    if (Number.isFinite(group.radius) && group.radius > 0) {
+      return { outer: group.radius, core: Number.isFinite(group.coreRadius) ? group.coreRadius : group.radius };
+    }
+    let outer = 0;
     for (const note of graph.notes) {
       if (note.group === groupIndex) {
-        sum += (note.x - group.x) ** 2 + (note.y - group.y) ** 2;
-        count++;
+        outer = Math.max(outer, Math.hypot(note.x - group.x, note.y - group.y));
       }
     }
-    return count > 0 ? Math.sqrt(sum / count) : 0;
+    return { outer, core: outer };
+  }
+
+  // The disc radius drawn: without the ring when unlinked notes are hidden.
+  function discRadius(groupIndex) {
+    const radii = state.groupRadii[groupIndex];
+    return state.showUnlinked ? radii.outer : Math.max(radii.core, 10);
   }
 
   function isGroupShown(groupIndex) {
@@ -296,12 +406,13 @@
 
   function recomputeVisibility() {
     const { notes } = state.graph;
-    state.visible = notes.map((note) => (isGroupShown(note.group) ? 1 : 0));
+    state.visible = notes.map((note) => (isGroupShown(note.group) && (state.showUnlinked || isLinked(note)) ? 1 : 0));
     state.visibleCount = state.visible.reduce((sum, flag) => sum + flag, 0);
     state.tooManyNotes = state.visibleCount > state.graph.maxDrawnNotes;
     if (state.selected >= 0 && !isNoteDrawn(state.selected)) {
       state.selected = -1;
     }
+    state.subgroupHalos = subgroupsWithHalo();
     recomputeMatches();
     recomputeHighlight();
     countShownEdges();
@@ -334,7 +445,7 @@
       state.matches[index] = hit ? 1 : 0;
       count += hit ? 1 : 0;
     });
-    dom.matchCount.textContent = plural(count, 'match');
+    dom.matchCount.textContent = count === 1 ? '1 match' : `${count} matches`;
   }
 
   function neighboursOf(index) {
@@ -551,6 +662,7 @@
     state.hiddenGroupIds = matches ? stringSet(saved.hiddenGroupIds) : new Set();
     state.hiddenEdgeTypes = matches ? stringSet(saved.hiddenEdgeTypes) : new Set();
     state.hiddenRules = matches ? stringSet(saved.hiddenRules) : new Set();
+    state.showUnlinked = matches && typeof saved.showUnlinked === 'boolean' ? saved.showUnlinked : true;
     state.query = matches && typeof saved.query === 'string' ? saved.query : '';
     dom.search.value = state.query;
     const savedWindow = matches && typeof saved.changedWindow === 'string' ? recency.windowById(saved.changedWindow) : null;
@@ -580,6 +692,7 @@
         hiddenGroupIds: [...state.hiddenGroupIds],
         hiddenEdgeTypes: [...state.hiddenEdgeTypes],
         hiddenRules: [...state.hiddenRules],
+        showUnlinked: state.showUnlinked,
         query: state.query,
         changedWindow: state.changed.window === null ? null : state.changed.window.id,
         selectedPath: selectedPath(),
@@ -712,6 +825,7 @@
     stepViewAnimation(now);
     state.frameFocus = focusAmount(now);
     state.frameRecency = recencyAmount(now);
+    state.levels = zoomLevels(state.view.scale);
     if (state.changed.window === null && isRecencySettled(now)) {
       state.changed.strength = null;
     }
@@ -727,21 +841,41 @@
       return;
     }
     context.setTransform(ratio * state.view.scale, 0, 0, ratio * state.view.scale, ratio * state.view.x, ratio * state.view.y);
+    drawGroupDiscs();
+    drawBundles();
     if (!state.tooManyNotes) {
-      drawClusterGlow();
+      drawSubgroupHalos();
       drawEdges();
       drawHighlightedEdges();
       drawDeadLinkStubs();
       drawNotes();
       drawPulses();
     }
-    drawGroupNodes();
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     drawLabels();
     renderHud();
     if (state.viewAnimation || !isFocusSettled(now) || !isRecencySettled(now)) {
       requestDraw();
     }
+  }
+
+  // ---------- semantic zoom ----------
+
+  function smoothStep(from, to, value) {
+    const progress = Math.min(1, Math.max(0, (value - from) / (to - from)));
+    return progress * progress * (3 - 2 * progress);
+  }
+
+  // Weights of the three levels for a zoom; measured on a log scale, so each fade feels equally long.
+  // With too many notes only the overview is drawn.
+  function zoomLevels(scale) {
+    if (state.tooManyNotes) {
+      return { overview: 1, middle: 0, detail: 0 };
+    }
+    const zoom = Math.log(scale);
+    const overview = 1 - smoothStep(Math.log(OVERVIEW_FADE_ZOOM[0]), Math.log(OVERVIEW_FADE_ZOOM[1]), zoom);
+    const detail = smoothStep(Math.log(DETAIL_FADE_ZOOM[0]), Math.log(DETAIL_FADE_ZOOM[1]), zoom);
+    return { overview, middle: Math.max(0, 1 - overview - detail), detail };
   }
 
   // Corners a little darker than the middle, so the graph reads as lit from the centre (dark theme only).
@@ -761,26 +895,122 @@
     context.fillRect(0, 0, state.width, state.height);
   }
 
-  // A soft light in the group colour under each cluster; fades with the rest when a note is selected.
-  function drawClusterGlow() {
-    if (!state.theme.glow) {
-      return;
-    }
-    setBlend(true);
-    context.globalAlpha = 1 - 0.7 * Math.max(state.frameFocus, state.matches ? 1 : 0);
+  // How much the rest steps back while a note is selected or a search is active (0 to 1).
+  function backgroundFade() {
+    return Math.max(state.frameFocus, state.matches ? 1 : 0);
+  }
+
+  // One translucent disc per group, as large as its notes (the ring of unlinked notes included when shown),
+  // with a thin outline; stronger zoomed out, where the discs are the picture.
+  function drawGroupDiscs() {
+    const fade = 1 - 0.6 * backgroundFade();
+    const strength = 0.5 + 0.5 * state.levels.overview;
     state.graph.groups.forEach((group, index) => {
-      const radius = state.groupExtents[index] * 1.6;
-      if (!isGroupShown(index) || radius <= 0) {
+      if (!isGroupShown(index)) {
         return;
       }
-      const gradient = context.createRadialGradient(group.x, group.y, 0, group.x, group.y, radius);
-      gradient.addColorStop(0, withAlpha(groupColour(index), state.theme.glow));
-      gradient.addColorStop(1, withAlpha(groupColour(index), 0));
-      context.fillStyle = gradient;
-      context.fillRect(group.x - radius, group.y - radius, 2 * radius, 2 * radius);
+      const radius = discRadius(index);
+      context.fillStyle = groupColour(index);
+      context.strokeStyle = groupColour(index);
+      context.beginPath();
+      context.arc(group.x, group.y, radius, 0, Math.PI * 2);
+      if (state.theme.discFill > 0) {
+        context.globalAlpha = state.theme.discFill * strength * fade;
+        context.fill();
+      }
+      context.globalAlpha = DISC_EDGE_ALPHA * strength * fade;
+      context.lineWidth = (index === state.hoveredGroup ? 2 : 1) / state.view.scale;
+      context.stroke();
     });
     context.globalAlpha = 1;
+  }
+
+  // Zoomed out, the links between two groups are one curved band from disc to disc, as wide as the square
+  // root of their number, coloured from one group to the other. They fade out while single links fade in.
+  function drawBundles() {
+    const alpha = BUNDLE_ALPHA * (state.levels.overview + BUNDLE_MIDDLE_SHARE * state.levels.middle) * (1 - 0.7 * backgroundFade());
+    if (alpha <= 0.004) {
+      return;
+    }
+    const { groups } = state.graph;
+    setBlend(true);
+    context.lineCap = 'round';
+    for (const bundle of state.bundles) {
+      const count = bundle.countByType.reduce((sum, links, type) => sum + (isEdgeTypeShown(type) ? links : 0), 0);
+      if (count === 0 || !isGroupShown(bundle.a) || !isGroupShown(bundle.b)) {
+        continue;
+      }
+      const curve = bundleCurve(groups[bundle.a], groups[bundle.b], discRadius(bundle.a), discRadius(bundle.b));
+      if (curve === null) {
+        continue;
+      }
+      const gradient = context.createLinearGradient(curve.startX, curve.startY, curve.endX, curve.endY);
+      gradient.addColorStop(0, groupColour(bundle.a));
+      gradient.addColorStop(1, groupColour(bundle.b));
+      context.strokeStyle = gradient;
+      context.globalAlpha = alpha;
+      context.lineWidth = Math.min(BUNDLE_MAX_WIDTH, BUNDLE_MIN_WIDTH + BUNDLE_WIDTH_PER_LINK * Math.sqrt(count)) / state.view.scale;
+      context.beginPath();
+      context.moveTo(curve.startX, curve.startY);
+      context.quadraticCurveTo(curve.controlX, curve.controlY, curve.endX, curve.endY);
+      context.stroke();
+    }
+    context.lineCap = 'butt';
+    context.globalAlpha = 1;
     setBlend(false);
+  }
+
+  // From the edge of one disc to the edge of the other, bent a little to the side; null when the discs touch.
+  function bundleCurve(from, to, fromRadius, toRadius) {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const length = Math.hypot(dx, dy);
+    if (length <= fromRadius + toRadius) {
+      return null;
+    }
+    const unitX = dx / length;
+    const unitY = dy / length;
+    const bend = length * BUNDLE_BEND;
+    return {
+      startX: from.x + unitX * fromRadius,
+      startY: from.y + unitY * fromRadius,
+      endX: to.x - unitX * toRadius,
+      endY: to.y - unitY * toRadius,
+      controlX: (from.x + to.x) / 2 - unitY * bend,
+      controlY: (from.y + to.y) / 2 + unitX * bend,
+    };
+  }
+
+  // Sub-folders shown by a faint halo around their linked notes, while zoomed in between overview and detail.
+  function subgroupsWithHalo() {
+    const { subgroups } = state.graph;
+    return subgroups.filter((subgroup) => {
+      const enough = Math.max(MIN_SUBGROUP_LINKED, MIN_SUBGROUP_SHARE * state.groupLinked[subgroup.group]);
+      return subgroup.label !== '' && subgroup.linked >= enough && isGroupShown(subgroup.group);
+    });
+  }
+
+  function drawSubgroupHalos() {
+    const weight = state.levels.middle + 0.4 * state.levels.detail;
+    if (weight <= 0.02 || state.subgroupHalos.length === 0) {
+      return;
+    }
+    const bounds = visibleWorldBounds();
+    context.lineWidth = 1 / state.view.scale;
+    for (const subgroup of state.subgroupHalos) {
+      if (subgroup.x + subgroup.radius < bounds.left || subgroup.x - subgroup.radius > bounds.right || subgroup.y + subgroup.radius < bounds.top || subgroup.y - subgroup.radius > bounds.bottom) {
+        continue;
+      }
+      context.beginPath();
+      context.arc(subgroup.x, subgroup.y, subgroup.radius, 0, Math.PI * 2);
+      context.fillStyle = groupColour(subgroup.group);
+      context.globalAlpha = SUBGROUP_HALO_ALPHA * weight * (1 - 0.6 * backgroundFade());
+      context.fill();
+      context.strokeStyle = groupColour(subgroup.group);
+      context.globalAlpha = 2.5 * SUBGROUP_HALO_ALPHA * weight * (1 - 0.6 * backgroundFade());
+      context.stroke();
+    }
+    context.globalAlpha = 1;
   }
 
   function withAlpha(hslColour, alpha) {
@@ -828,37 +1058,31 @@
     return note.x >= bounds.left && note.x <= bounds.right && note.y >= bounds.top && note.y <= bounds.bottom;
   }
 
-  // Every n-th link between groups is drawn when there are more than MAX_FAINT_EDGES of them and the view is zoomed out.
-  function crossGroupEdgeStride() {
-    if (state.view.scale >= FAINT_EDGES_FULL_ZOOM) {
-      return 1;
+  // Base alpha of a bucket of edges at the current zoom: links of hubs from the middle level on, the rest
+  // and the single links between groups only zoomed in (zoomed out they are bundles).
+  function bucketAlpha(bucket) {
+    const { overview, detail } = state.levels;
+    if (bucket.crossGroup) {
+      return CROSS_GROUP_EDGE_ALPHA * detail;
     }
-    let shown = 0;
-    for (const bucket of state.edgeBuckets) {
-      if (bucket.crossGroup && isEdgeTypeShown(bucket.type) && isGroupShown(bucket.group)) {
-        shown += bucket.edges.length;
-      }
-    }
-    return Math.max(1, Math.ceil(shown / MAX_FAINT_EDGES));
+    return EDGE_ALPHA * (bucket.strong ? 1 - overview : detail);
   }
 
-  // Thin translucent edges in the colour of the source group; additive on dark themes, so
-  // dense areas glow and sparse ones stay faint.
+  // Thin translucent edges in the colour of the source group. Plain blending, also on dark themes: additive
+  // edges melt a dense core into a glowing hairball and cost about twice the raster time.
   function drawEdges() {
     const { notes } = state.graph;
     const fade = state.matches !== null ? 1 : state.frameFocus;
-    setBlend(true);
-    context.lineWidth = 0.7 / state.view.scale;
+    context.lineWidth = EDGE_WIDTH / state.view.scale;
     const bounds = visibleWorldBounds();
     const minLength = MIN_EDGE_SCREEN_LENGTH / state.view.scale;
-    const crossStride = crossGroupEdgeStride();
     const byRecency = state.changed.strength !== null && state.frameRecency > 0;
     for (const bucket of state.edgeBuckets) {
-      if (!isEdgeTypeShown(bucket.type) || !isGroupShown(bucket.group)) {
+      const normalAlpha = bucketAlpha(bucket);
+      if (normalAlpha <= 0.004 || !isEdgeTypeShown(bucket.type) || !isGroupShown(bucket.group)) {
         continue;
       }
-      const normalAlpha = bucket.crossGroup ? CROSS_GROUP_EDGE_ALPHA : EDGE_ALPHA;
-      const alpha = normalAlpha + (FADED_EDGE_ALPHA - normalAlpha) * fade;
+      const alpha = normalAlpha + (Math.min(normalAlpha, FADED_EDGE_ALPHA) - normalAlpha) * fade;
       context.globalAlpha = alpha;
       context.strokeStyle = groupColour(bucket.group);
       context.setLineDash(state.graph.edgeTypes[bucket.type] === 'path' ? [3 / state.view.scale, 3 / state.view.scale] : []);
@@ -866,11 +1090,7 @@
       const recentPath = byRecency ? new Path2D() : null;
       const otherPath = byRecency ? new Path2D() : null;
       context.beginPath();
-      const stride = bucket.crossGroup ? crossStride : 1;
       for (const edgeIndex of bucket.edges) {
-        if (edgeIndex % stride !== 0) {
-          continue;
-        }
         const [from, to] = state.graph.edges[edgeIndex];
         if (state.visible[to] === 1 && isEdgeVisible(notes[from], notes[to], bounds, minLength * minLength)) {
           const sink = byRecency ? (isEdgeRecent(from, to) ? recentPath : otherPath) : context;
@@ -889,7 +1109,6 @@
     }
     context.setLineDash([]);
     context.globalAlpha = 1;
-    setBlend(false);
   }
 
   // An unknown age counts as recent, so a note without a time never dims its links.
@@ -995,21 +1214,34 @@
     crosses.stroke(state.theme.error, 1);
   }
 
+  // Unlinked notes are quiet, unless they changed within the chosen window: then they are as bright as the rest.
+  function quietFactor(index) {
+    if (state.degrees[index] > 0) {
+      return 1;
+    }
+    const recent = isChangedInWindow(index) ? state.frameRecency : 0;
+    return UNLINKED_ALPHA + (1 - UNLINKED_ALPHA) * recent;
+  }
+
+  function noteAlpha(index) {
+    return dimmedAlpha(index) * recencyFactor(index) * quietFactor(index);
+  }
+
   // Small dots, one colour per group; larger notes get a faint halo. Notes outside the view are skipped.
   function drawNotes() {
     const { notes } = state.graph;
     const bounds = visibleWorldBounds();
     const recentWindowApplied = state.changed.strength !== null && state.frameRecency > 0;
-    setBlend(true);
+    setBlend(state.levels.overview < 0.5); // zoomed out, additive dots would melt a dense core into white and lose the group hue
     notes.forEach((note, index) => {
       if (state.visible[index] !== 1 || !isNoteInBounds(note, bounds)) {
         return;
       }
       const radius = worldRadius(index);
-      const alpha = dimmedAlpha(index) * recencyFactor(index);
+      const alpha = noteAlpha(index);
       context.fillStyle = groupColour(note.group);
-      if (state.radii[index] > HALO_MIN_RADIUS) {
-        context.globalAlpha = alpha * 0.18;
+      if (state.radii[index] > HALO_MIN_RADIUS && state.levels.overview < 1) {
+        context.globalAlpha = alpha * HALO_ALPHA * (1 - state.levels.overview); // zoomed out, halos would melt a dense core into one blob
         context.beginPath();
         context.arc(note.x, note.y, radius * 2.2, 0, Math.PI * 2);
         context.fill();
@@ -1076,7 +1308,7 @@
         return;
       }
       const radius = worldRadius(index);
-      const alpha = dimmedAlpha(index) * recencyFactor(index);
+      const alpha = noteAlpha(index);
       if (note.issues.some(isRuleShown)) {
         addRing(issueRings.at(alpha * markAlpha), note, radius + issueGap);
       }
@@ -1152,93 +1384,21 @@
     }
   }
 
-  // Group node: a ring and a core in the group colour, with a gap in the background colour between them.
-  function drawGroupNodes() {
-    const pixel = 1 / state.view.scale;
-    state.graph.groups.forEach((group, index) => {
-      if (!isGroupShown(index)) {
-        return;
-      }
-      const radius = 10 * pixel;
-      context.globalAlpha = 1;
-      context.fillStyle = state.theme.background;
-      context.beginPath();
-      context.arc(group.x, group.y, radius + 1.5 * pixel, 0, Math.PI * 2);
-      context.fill();
-      context.strokeStyle = groupColour(index);
-      context.lineWidth = 2 * pixel;
-      context.beginPath();
-      context.arc(group.x, group.y, radius, 0, Math.PI * 2);
-      context.stroke();
-      context.fillStyle = groupColour(index);
-      context.beginPath();
-      context.arc(group.x, group.y, 5 * pixel, 0, Math.PI * 2);
-      context.fill();
-      if (index === state.hoveredGroup) {
-        context.strokeStyle = state.theme.foreground;
-        context.lineWidth = pixel;
-        context.beginPath();
-        context.arc(group.x, group.y, radius + 4 * pixel, 0, Math.PI * 2);
-        context.stroke();
-      }
-    });
-  }
-
   // ---------- labels (screen space, so they keep their size at every zoom level) ----------
 
   function labelFont() {
     context.font = `${state.theme.fontSize}px ${state.theme.font}`;
   }
 
-  // A rounded label box; `detail` (optional) follows the text in the muted colour.
-  function drawPill(text, screenX, screenY, colour, detail = '', opacity = 1) {
-    labelFont();
-    const textWidth = context.measureText(text).width;
-    const detailText = detail ? ` ${detail}` : '';
-    const detailWidth = detailText ? context.measureText(detailText).width : 0;
-    const width = textWidth + detailWidth + 14;
-    const height = state.theme.fontSize + 7;
-    const left = screenX - width / 2;
-    context.fillStyle = state.theme.surface;
-    context.globalAlpha = 0.88 * opacity;
-    context.strokeStyle = colour;
-    context.lineWidth = 1;
-    context.beginPath();
-    if (context.roundRect) {
-      context.roundRect(left, screenY, width, height, height / 2);
-    } else {
-      context.rect(left, screenY, width, height);
+  // Measured once per text and font; measuring is the costly part of placing labels.
+  function textWidth(text) {
+    let width = state.textWidths.get(text);
+    if (width === undefined) {
+      labelFont();
+      width = context.measureText(text).width;
+      state.textWidths.set(text, width);
     }
-    context.fill();
-    context.globalAlpha = opacity;
-    context.stroke();
-    context.textBaseline = 'middle';
-    context.textAlign = 'left';
-    context.fillStyle = state.theme.foreground;
-    context.fillText(text, left + 7, screenY + height / 2 + 0.5);
-    if (detailText) {
-      context.fillStyle = state.theme.muted;
-      context.fillText(detailText, left + 7 + textWidth, screenY + height / 2 + 0.5);
-    }
-    context.globalAlpha = 1;
-    return { left, top: screenY, right: left + width, bottom: screenY + height };
-  }
-
-  // A title without a box: plain text with an outline in the background colour, so it stays
-  // readable over edges and dots.
-  function drawPlainLabel(text, screenX, screenY) {
-    labelFont();
-    const width = context.measureText(text).width;
-    const height = state.theme.fontSize;
-    context.lineWidth = 3;
-    context.lineJoin = 'round';
-    context.strokeStyle = state.theme.background;
-    context.fillStyle = state.theme.foreground;
-    context.textAlign = 'center';
-    context.textBaseline = 'top';
-    context.strokeText(text, screenX, screenY);
-    context.fillText(text, screenX, screenY);
-    return { left: screenX - width / 2, top: screenY, right: screenX + width / 2, bottom: screenY + height };
+    return width;
   }
 
   function shortTitle(note) {
@@ -1246,69 +1406,180 @@
     return title.length > MAX_TITLE_CHARACTERS ? `${title.slice(0, MAX_TITLE_CHARACTERS - 1)}…` : title;
   }
 
-  function overlapsAny(box, placed) {
-    return placed.some((other) => box.left < other.right && box.right > other.left && box.top < other.bottom && box.bottom > other.top);
+  function overlaps(box, other) {
+    return box.left < other.right && box.right > other.left && box.top < other.bottom && box.bottom > other.top;
   }
 
-  function isOnScreen(screenX, screenY) {
-    return screenX >= 0 && screenX <= state.width && screenY >= 0 && screenY <= state.height;
+  function isBoxOnScreen(box) {
+    return box.left >= 0 && box.right <= state.width && box.top >= 0 && box.bottom <= state.height;
   }
 
-  // Note labels, most important first: selection and hover always, then neighbours of the selection,
-  // matches of the search, and finally (zoomed in) titles of the best-linked notes. Each label after the
-  // first two is skipped when it would cover one already drawn; the number per frame is capped.
-  function drawNoteLabels(placed) {
-    const { notes } = state.graph;
-    const drawn = new Set();
-    const place = (index, force) => {
-      if (drawn.has(index) || !isNoteDrawn(index)) {
-        return false;
-      }
-      const note = notes[index];
-      const screenX = toScreenX(note.x);
-      const screenY = toScreenY(note.y) + worldRadius(index) * state.view.scale + 5;
-      if (!isOnScreen(screenX, screenY)) {
-        return false;
-      }
-      const text = shortTitle(note);
-      labelFont();
-      const half = context.measureText(text).width / 2;
-      const box = { left: screenX - half, top: screenY, right: screenX + half, bottom: screenY + state.theme.fontSize };
-      if (!force && overlapsAny(box, placed)) {
-        return false;
-      }
-      context.globalAlpha = force ? 1 : Math.max(0.3, dimmedAlpha(index)); // titles outside the selection step back with their notes
-      placed.push(force ? drawPill(text, screenX, screenY - 2, groupColour(note.group)) : drawPlainLabel(text, screenX, screenY));
-      context.globalAlpha = 1;
-      drawn.add(index);
-      return true;
-    };
+  // Screen boxes of the legend and the status line: labels are never placed under them.
+  function coveredAreas() {
+    const canvasBox = dom.canvas.getBoundingClientRect();
+    return [dom.legend, dom.hud]
+      .filter((node) => node.offsetWidth > 0)
+      .map((node) => {
+        const box = node.getBoundingClientRect();
+        return {
+          left: box.left - canvasBox.left - LABEL_GAP,
+          top: box.top - canvasBox.top - LABEL_GAP,
+          right: box.right - canvasBox.left + LABEL_GAP,
+          bottom: box.bottom - canvasBox.top + LABEL_GAP,
+        };
+      });
+  }
 
-    [state.selected, state.hovered].forEach((index) => index >= 0 && place(index, true));
-    if (state.highlight) {
-      let budget = MAX_NEIGHBOUR_LABELS;
-      for (const index of state.highlight) {
-        budget -= place(index, false) ? 1 : 0;
-        if (budget <= 0) {
-          break;
+  // Greedy placement: a label is drawn only where it covers no label drawn before it, and at most
+  // MAX_LABELS are drawn. `forced` labels (hover, selection) are drawn in any case and count too.
+  function createLabelPlacer() {
+    const placed = coveredAreas();
+    let drawn = 0;
+    let attempts = 0;
+    return {
+      isFull: () => drawn >= MAX_LABELS || attempts >= MAX_LABEL_ATTEMPTS,
+      // candidates: boxes to try in order; returns the first free one, or null.
+      take(candidates, forced) {
+        attempts++;
+        const free = candidates.find((box) => isBoxOnScreen(box) && !placed.some((other) => overlaps(box, other)));
+        const chosen = free || (forced ? candidates[0] : null);
+        if (chosen === null || (!forced && drawn >= MAX_LABELS)) {
+          return null;
         }
-      }
+        placed.push({ left: chosen.left - LABEL_GAP, top: chosen.top - LABEL_GAP, right: chosen.right + LABEL_GAP, bottom: chosen.bottom + LABEL_GAP });
+        drawn++;
+        return chosen;
+      },
+    };
+  }
+
+  function boxAt(left, top, width, height) {
+    return { left, top, right: left + width, bottom: top + height };
+  }
+
+  // A rounded label box; `detail` (optional) follows the text in the muted colour.
+  function drawPill(box, text, detail, colour, opacity) {
+    const height = box.bottom - box.top;
+    labelFont();
+    context.fillStyle = state.theme.surface;
+    context.globalAlpha = 0.88 * opacity;
+    context.strokeStyle = colour;
+    context.lineWidth = 1;
+    context.beginPath();
+    if (context.roundRect) {
+      context.roundRect(box.left, box.top, box.right - box.left, height, height / 2);
+    } else {
+      context.rect(box.left, box.top, box.right - box.left, height);
     }
-    let budget = MAX_TITLE_LABELS;
-    for (const index of state.titleOrder) {
-      if (budget <= 0) {
-        break;
-      }
-      const zoomNeeded = notes[index].isIndex ? INDEX_TITLE_ZOOM : TITLE_ZOOM;
-      const wanted = state.matches ? state.matches[index] === 1 : state.view.scale >= zoomNeeded;
-      if (wanted) {
-        budget -= place(index, false) ? 1 : 0;
-      }
+    context.fill();
+    context.globalAlpha = opacity;
+    context.stroke();
+    context.textBaseline = 'middle';
+    context.textAlign = 'left';
+    context.fillStyle = state.theme.foreground;
+    context.fillText(text, box.left + 7, box.top + height / 2 + 0.5);
+    if (detail) {
+      context.fillStyle = state.theme.muted;
+      context.fillText(` ${detail}`, box.left + 7 + textWidth(text), box.top + height / 2 + 0.5);
+    }
+    context.globalAlpha = 1;
+  }
+
+  function pillSize(text, detail) {
+    return { width: textWidth(text) + (detail ? textWidth(` ${detail}`) : 0) + 14, height: state.theme.fontSize + 7 };
+  }
+
+  // A title without a box: plain text with an outline in the background colour, so it stays
+  // readable over edges and dots.
+  function drawPlainLabel(box, text, colour, opacity) {
+    labelFont();
+    context.globalAlpha = opacity;
+    context.lineWidth = 3;
+    context.lineJoin = 'round';
+    context.strokeStyle = state.theme.background;
+    context.fillStyle = colour;
+    context.textAlign = 'left';
+    context.textBaseline = 'top';
+    context.strokeText(text, box.left, box.top);
+    context.fillText(text, box.left, box.top);
+    context.globalAlpha = 1;
+  }
+
+  // Places for a note title: below the note, above it, then to its right.
+  function noteLabelCandidates(index, width) {
+    const note = state.graph.notes[index];
+    const x = toScreenX(note.x);
+    const y = toScreenY(note.y);
+    const reach = worldRadius(index) * state.view.scale + 3;
+    const height = state.theme.fontSize;
+    return [boxAt(x - width / 2, y + reach, width, height), boxAt(x - width / 2, y - reach - height, width, height), boxAt(x + reach + 2, y - height / 2, width, height)];
+  }
+
+  function isNoteOnScreen(index) {
+    const note = state.graph.notes[index];
+    const x = toScreenX(note.x);
+    const y = toScreenY(note.y);
+    return x >= 0 && x <= state.width && y >= 0 && y <= state.height;
+  }
+
+  // A note title; forced titles (hover, selection) are pills, the rest plain text that steps back with its note.
+  function placeNoteLabel(placer, index, forced) {
+    if (!isNoteDrawn(index) || !isNoteOnScreen(index)) {
+      return false;
+    }
+    const note = state.graph.notes[index];
+    const text = shortTitle(note);
+    if (forced) {
+      const size = pillSize(text, '');
+      const box = placer.take(noteLabelCandidates(index, size.width).map((candidate) => boxAt(candidate.left, candidate.top - 2, size.width, size.height)), true);
+      drawPill(box, text, '', groupColour(note.group), 1);
+      return true;
+    }
+    const box = placer.take(noteLabelCandidates(index, textWidth(text)), false);
+    if (box === null) {
+      return false;
+    }
+    drawPlainLabel(box, text, state.theme.foreground, Math.max(0.3, dimmedAlpha(index)));
+    return true;
+  }
+
+  // Group label: name, number of notes and of linked notes (only the number on a small disc). Zoomed out, and
+  // on a small disc, in the middle of the disc, which is then the whole picture of the group; otherwise above
+  // the disc (else below it), so it covers no notes.
+  function placeGroupLabel(placer, index) {
+    const group = state.graph.groups[index];
+    const text = displayText(group.label);
+    const radius = discRadius(index) * state.view.scale;
+    const isSmall = radius < SMALL_DISC_RADIUS;
+    const detail = isSmall ? String(group.count) : `${group.count} \u00b7 ${state.groupLinked[index]} linked`;
+    const size = pillSize(text, detail);
+    const x = toScreenX(group.x) - size.width / 2;
+    const y = toScreenY(group.y);
+    const centre = boxAt(x, y - size.height / 2, size.width, size.height);
+    const outside = [boxAt(x, y - radius - size.height - 4, size.width, size.height), boxAt(x, y + radius + 4, size.width, size.height)];
+    const box = placer.take(state.levels.overview >= 0.5 || isSmall ? [centre, ...outside] : [...outside, centre], false);
+    if (box !== null) {
+      drawPill(box, text, detail, groupColour(index), groupLabelOpacity(index));
     }
   }
 
-  // Group labels of other groups step back while a note is selected.
+  // Sub-folder label in the group colour, in the middle of its halo.
+  function placeSubgroupLabel(placer, subgroup, opacity) {
+    const text = `${displayText(subgroup.label)}/`;
+    const width = textWidth(text);
+    const x = toScreenX(subgroup.x);
+    const y = toScreenY(subgroup.y);
+    const box = placer.take([boxAt(x - width / 2, y - state.theme.fontSize / 2, width, state.theme.fontSize), boxAt(x - width / 2, y - subgroup.radius * state.view.scale - state.theme.fontSize, width, state.theme.fontSize)], false);
+    if (box !== null) {
+      drawPlainLabel(box, text, groupColour(subgroup.group), opacity);
+    }
+  }
+
+  // Group labels step back during a search, and those of other groups while a note is selected.
   function groupLabelOpacity(groupIndex) {
+    if (state.matches) {
+      return 0.5;
+    }
     const anchor = state.focus.anchor;
     if (anchor < 0 || state.graph.notes[anchor].group === groupIndex) {
       return 1;
@@ -1316,20 +1587,77 @@
     return 1 - 0.6 * state.frameFocus;
   }
 
+  // Sub-folders on screen, largest first.
+  function subgroupsOnScreen() {
+    return state.subgroupHalos
+      .filter((subgroup) => {
+        const x = toScreenX(subgroup.x);
+        const y = toScreenY(subgroup.y);
+        return x >= 0 && x <= state.width && y >= 0 && y <= state.height;
+      })
+      .sort((a, b) => b.linked - a.linked);
+  }
+
+  // Note titles worth a label at this zoom, best-linked first: hubs from HUB_TITLE_ZOOM, all from TITLE_ZOOM.
+  function placeTitles(placer, drawnNotes) {
+    const scale = state.view.scale;
+    if (scale < HUB_TITLE_ZOOM) {
+      return;
+    }
+    for (const index of state.titleOrder) {
+      if (placer.isFull()) {
+        return;
+      }
+      const isHub = state.degrees[index] >= state.hubDegree;
+      if (!isHub && scale < TITLE_ZOOM) {
+        return; // titleOrder is sorted by links, so no later note is a hub either
+      }
+      if (!drawnNotes.has(index) && isNoteDrawn(index) && isNoteOnScreen(index) && placeNoteLabel(placer, index, false)) {
+        drawnNotes.add(index);
+      }
+    }
+  }
+
   function drawLabels() {
-    const { groups } = state.graph;
     context.globalAlpha = 1;
     context.globalCompositeOperation = 'source-over';
-    const placed = [];
-    groups.forEach((group, index) => {
-      if (isGroupShown(index)) {
-        // above the group node: note titles are placed below their notes, so the two rarely meet
-        const top = toScreenY(group.y) - 16 - (state.theme.fontSize + 7);
-        placed.push(drawPill(displayText(group.label), toScreenX(group.x), top, groupColour(index), String(group.count), groupLabelOpacity(index)));
+    const placer = createLabelPlacer();
+    const drawnNotes = new Set();
+    for (const index of [state.selected, state.hovered]) {
+      if (index >= 0 && !drawnNotes.has(index) && placeNoteLabel(placer, index, true)) {
+        drawnNotes.add(index);
       }
-    });
-    if (!state.tooManyNotes) {
-      drawNoteLabels(placed);
+    }
+    const place = (index) => {
+      if (!placer.isFull() && !drawnNotes.has(index) && placeNoteLabel(placer, index, false)) {
+        drawnNotes.add(index);
+      }
+    };
+    if (state.matches && !state.tooManyNotes) {
+      state.titleOrder.filter((index) => state.matches[index] === 1).forEach(place);
+    }
+    if (state.highlight && !state.tooManyNotes) {
+      state.titleOrder.filter((index) => state.highlight.has(index)).forEach(place);
+    }
+    for (const index of state.groupOrder) {
+      if (isGroupShown(index)) {
+        placeGroupLabel(placer, index);
+      }
+    }
+    if (state.tooManyNotes) {
+      return;
+    }
+    const middle = state.levels.middle;
+    if (middle >= SUBGROUP_LABEL_MIN_WEIGHT && state.focus.set === null && !state.matches) {
+      for (const subgroup of subgroupsOnScreen()) {
+        if (placer.isFull()) {
+          break;
+        }
+        placeSubgroupLabel(placer, subgroup, Math.min(1, middle));
+      }
+    }
+    if (!state.matches) {
+      placeTitles(placer, drawnNotes);
     }
   }
 
@@ -1347,10 +1675,13 @@
         }
       }
     }
-    const reach = 14 / state.view.scale;
+    // A group is hit anywhere on its disc, but only where the discs are the picture (zoomed out, or only groups drawn).
+    if (state.levels.overview < 0.5 && !state.tooManyNotes) {
+      return { note: -1, group: -1 };
+    }
     for (let index = 0; index < state.graph.groups.length; index++) {
       const group = state.graph.groups[index];
-      if (isGroupShown(index) && Math.hypot(group.x - point.x, group.y - point.y) <= reach) {
+      if (isGroupShown(index) && Math.hypot(group.x - point.x, group.y - point.y) <= discRadius(index)) {
         return { note: -1, group: index };
       }
     }
@@ -1386,7 +1717,13 @@
       fillNoteTooltip(state.graph.notes[hit.note]);
     } else {
       const group = state.graph.groups[hit.group];
-      dom.tooltip.append(element('b', '', group.label), element('small', '', `${plural(group.count, 'note')} in this group`));
+      const linked = state.groupLinked[hit.group];
+      const subfolders = state.graph.subgroups.filter((subgroup) => subgroup.group === hit.group && subgroup.label !== '').length;
+      dom.tooltip.append(
+        element('b', '', group.label),
+        element('small', '', `${plural(group.count, 'note')}, ${linked} linked, ${group.count - linked} without links`),
+        element('small', '', plural(subfolders, 'sub-folder'))
+      );
     }
     dom.tooltip.hidden = false;
     dom.tooltip.style.left = `${Math.max(4, Math.min(screenX + 14, state.width - dom.tooltip.offsetWidth - 4))}px`;
@@ -1635,6 +1972,7 @@
   function renderAll() {
     renderLegend();
     renderEdgeFilters();
+    renderUnlinkedButton();
     renderBanner();
     renderMessage();
     renderFolderButton();
@@ -1660,7 +1998,7 @@
         element(
           'div',
           '',
-          `${plural(state.visibleCount, 'note')} are visible, more than the ${state.graph.maxDrawnNotes} the graph can draw, so only the groups are drawn. Hide groups in the legend, or click a group, to show its notes.`
+          `${plural(state.visibleCount, 'note')} are visible, more than the ${state.graph.maxDrawnNotes} the graph can draw, so only the groups are drawn. Hide groups in the legend, hide the unlinked notes, or click a group, to show notes.`
         )
       );
     }
@@ -1689,6 +2027,17 @@
         toggleButton(EDGE_LABELS[type] || type, shown, () => toggleEdgeType(type))
       );
     });
+  }
+
+  function renderUnlinkedButton() {
+    const unlinked = state.graph.notes.length - state.groupLinked.reduce((sum, count) => sum + count, 0);
+    dom.unlinkedButton.setAttribute('aria-pressed', String(state.showUnlinked));
+    dom.unlinkedButton.textContent = `Unlinked notes (${unlinked.toLocaleString('en')})`;
+  }
+
+  function toggleUnlinked() {
+    state.showUnlinked = !state.showUnlinked;
+    groupFilterChanged();
   }
 
   // Shared by the toolbar filter and the links tile.
@@ -2125,6 +2474,11 @@
       }
     });
     dom.changedWindow.addEventListener('change', () => setChangedWindow(dom.changedWindow.value));
+    dom.unlinkedButton.addEventListener('click', () => {
+      if (state.graph) {
+        toggleUnlinked();
+      }
+    });
     document.addEventListener('visibilitychange', onVisibilityChange);
     dom.folderButton.addEventListener('click', () => vscodeApi.postMessage({ type: 'changeFolder' }));
     window.addEventListener('message', onHostMessage);

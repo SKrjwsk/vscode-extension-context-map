@@ -898,6 +898,103 @@ for (const [groupCount, notesPerGroup] of [[20, 100], [11, 909], [11, 910]]) {
   });
 }
 
+// Two groups with sub-folders; in each sub-folder the first notes link to each other, the rest have no link.
+// One root note links to a note in every group (a hub between groups).
+function syntheticRingGraph() {
+  const notes = [{ path: 'start.md', group: '', isIndex: false }];
+  const edges = [];
+  for (const group of ['area', 'zone']) {
+    for (const sub of ['one', 'two', 'three']) {
+      for (let i = 0; i < 40; i++) {
+        notes.push({ path: `${group}/${sub}/note-${String(i).padStart(2, '0')}.md`, group, isIndex: false });
+        if (i > 0 && i < 10) {
+          edges.push({ from: `${group}/${sub}/note-${String(i).padStart(2, '0')}.md`, to: `${group}/${sub}/note-00.md` });
+        }
+      }
+    }
+    edges.push({ from: 'start.md', to: `${group}/one/note-00.md` });
+  }
+  return { notes, edges };
+}
+
+function distanceToGroup(layout, note, i) {
+  const group = layout.groups.find((candidate) => candidate.id === note.group);
+  return Math.hypot(layout.notes[i].x - group.x, layout.notes[i].y - group.y);
+}
+
+test('layout: linked notes form the core of a group disc, unlinked notes a ring around it', async () => {
+  const graph = syntheticRingGraph();
+  const layout = await computeLayout(graph);
+  const linked = new Set(graph.edges.flatMap((edge) => [edge.from, edge.to]));
+  graph.notes.forEach((note, i) => {
+    const group = layout.groups.find((candidate) => candidate.id === note.group);
+    const distance = distanceToGroup(layout, note, i);
+    assert.ok(distance <= group.radius + 0.2, `${note.path} lies inside its disc`);
+    if (linked.has(note.path)) {
+      assert.ok(distance <= group.coreRadius + 0.2, `${note.path} (linked) lies in the core`);
+    } else {
+      assert.ok(distance > group.coreRadius, `${note.path} (unlinked) lies outside the core`);
+    }
+  });
+});
+
+test('layout: a note linked to every group stays in its own group disc', async () => {
+  const graph = syntheticRingGraph();
+  const layout = await computeLayout(graph);
+  const hub = graph.notes.findIndex((note) => note.path === 'start.md');
+  const own = layout.groups.find((group) => group.id === '');
+  assert.ok(distanceToGroup(layout, graph.notes[hub], hub) <= own.radius, 'the hub between groups is not pulled into the space between them');
+});
+
+test('layout: the unlinked notes of a sub-folder fill one arc of the ring, in path order', async () => {
+  const graph = syntheticRingGraph();
+  const layout = await computeLayout(graph);
+  const group = layout.groups.find((candidate) => candidate.id === 'area');
+  const turnOf = (i) => (Math.atan2(layout.notes[i].y - group.y, layout.notes[i].x - group.x) + Math.PI / 2 + 4 * Math.PI) % (2 * Math.PI);
+  const arcs = ['one', 'three', 'two'].map((sub) => { // path order
+    const turns = graph.notes.map((note, i) => (note.path.startsWith(`area/${sub}/`) && Number(note.path.slice(-5, -3)) >= 10 ? turnOf(i) : null)).filter((turn) => turn !== null);
+    return { sub, from: Math.min(...turns), to: Math.max(...turns) };
+  });
+  for (let k = 1; k < arcs.length; k++) {
+    assert.ok(arcs[k - 1].to <= arcs[k].from + 1e-9, `${arcs[k - 1].sub} ends before ${arcs[k].sub} starts`);
+  }
+  const subgroups = layout.subgroups.filter((subgroup) => subgroup.group === 'area');
+  assert.deepStrictEqual(subgroups.map((subgroup) => [subgroup.label, subgroup.count, subgroup.linked]), [['one', 40, 10], ['three', 40, 10], ['two', 40, 10]]);
+  graph.notes.forEach((note, i) => {
+    assert.strictEqual(layout.subgroups[layout.notes[i].subgroup].group, note.group);
+  });
+});
+
+test('layout: group discs never overlap, also with many groups and many unlinked notes', async () => {
+  const notes = [];
+  const edges = [];
+  for (let g = 0; g < 30; g++) {
+    const size = 5 + ((g * 37) % 300);
+    for (let i = 0; i < size; i++) {
+      notes.push({ path: `g${g}/s${i % 4}/n${i}.md`, group: `g${g}`, isIndex: false });
+      if (i % 2 === 1) {
+        edges.push({ from: `g${g}/s${i % 4}/n${i}.md`, to: `g${(g * 7) % 30}/s0/n0.md` });
+      }
+    }
+  }
+  const layout = await computeLayout({ notes, edges });
+  for (let a = 0; a < layout.groups.length; a++) {
+    for (let b = a + 1; b < layout.groups.length; b++) {
+      const first = layout.groups[a];
+      const second = layout.groups[b];
+      assert.ok(Math.hypot(first.x - second.x, first.y - second.y) >= first.radius + second.radius - 0.2, `${first.id} and ${second.id} overlap`);
+    }
+  }
+});
+
+test('layout: the sub-folder is the folder one level below the group folder', () => {
+  const { subfolderOf } = lib('layout.js');
+  assert.strictEqual(subfolderOf('docs/guides/setup/a.md', 'docs'), 'guides');
+  assert.strictEqual(subfolderOf('docs/a.md', 'docs'), '');
+  assert.strictEqual(subfolderOf('a.md', ''), '');
+  assert.strictEqual(subfolderOf('team/docs/x/a.md', 'team/docs'), 'x');
+});
+
 test('layout: works on a graph built by graph.js', async () => {
   const { graph } = await load({ 'a/x.md': '[[y]]', 'b/y.md': '[[x]]', 'README.md': '' });
   const layout = await computeLayout(graph);

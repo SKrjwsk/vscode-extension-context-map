@@ -11,12 +11,18 @@ All notable changes to this project are documented in this file. The format foll
 - Showing the Context Map view in the activity bar opens the graph in the editor area (setting `contextMap.openGraphOnShow`, default on)
 - `.contextmapignore` files: gitignore-style patterns in any folder of the opened workspace folder exclude folders and notes; an ignored folder is never entered; changing the file rescans the folder
 - Setting `contextMap.useIgnoreFiles` (default on) to switch ignore files off
+- Graph toolbar button "Unlinked notes": shows or hides the notes without any link
+- Graph semantic zoom: zoomed out, group discs and one bundle per pair of linked groups (as wide as their number of links); in between, sub-folder halos and labels and the links of hubs; zoomed in, every link and note titles; the levels cross-fade
+- Group labels show the number of notes and of linked notes; the group tooltip adds the number of sub-folders
 
 ### Changed
 - The side panel for the selected note is gone, so the graph uses the full width; the selection is still highlighted with its neighbours and read out to screen readers, the tooltip shows the description, double-click or Enter opens the note
 - The "Folder health" tile is removed
 - The graph draws every note up to 10000 visible notes (was 2000); zoomed out it draws a sample of the links between groups and skips what is off screen
-- Graph look: small glowing dots coloured per group, thin translucent edges, labels only where they fit, cluster centres on an ellipse so groups separate, Fit frames every shown note
+- Graph look: small dots coloured per group, thin translucent edges, Fit frames every shown note
+- Graph layout: each group is a disc; linked notes form its core, notes without links a tidy ring around it with one arc per sub-folder (no more wide grid of unlinked notes); discs are packed without overlap and linked groups sit closer together; a note linked to many groups stays in its own group. Layout of a large folder is several times faster
+- Graph labels: at most 25 at a time, never overlapping each other, the legend or the status line; hover and selection first, then search matches, neighbours of the selection, groups, sub-folders and the best-linked notes
+- Zoomed out, links between groups are bundles instead of a sample of single links; links are drawn with plain blending, so a dense core no longer glows into a hairball
 
 ## [0.1.0] - 2026-11-30
 

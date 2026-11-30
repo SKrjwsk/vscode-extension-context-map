@@ -433,10 +433,14 @@ test('graph: nothing is sent before the webview is ready; then a plain JSON grap
   assert.deepStrictEqual(graph.edgeTypes, ['wikilink', 'mdlink', 'path']);
   assert.deepStrictEqual(graph.groups.map((g) => g.id), ['', 'docs', 'x', 'y']);
   assert.ok(graph.groups.every((g) => Number.isFinite(g.x) && Number.isFinite(g.y) && g.count > 0 && typeof g.label === 'string'));
+  assert.ok(graph.groups.every((g) => g.radius > 0 && g.coreRadius >= 0 && g.coreRadius <= g.radius), 'each group carries its disc and core radius');
+  assert.ok(graph.subgroups.length > 0);
+  assert.ok(graph.subgroups.every((s) => Number.isInteger(s.group) && s.group < graph.groups.length && typeof s.label === 'string' && [s.x, s.y, s.radius, s.count, s.linked].every(Number.isFinite)));
 
   assert.deepStrictEqual(graph.notes.map((n) => n.path), ['bad.md', 'docs/guide.md', 'docs/one.md', 'x/dup.md', 'y/dup.md']);
   for (const note of graph.notes) {
-    assert.deepStrictEqual(Object.keys(note).sort(), ['deadLinks', 'description', 'group', 'inDegree', 'isIndex', 'issues', 'modified', 'outDegree', 'path', 'title', 'x', 'y']);
+    assert.deepStrictEqual(Object.keys(note).sort(), ['deadLinks', 'description', 'group', 'inDegree', 'isIndex', 'issues', 'modified', 'outDegree', 'path', 'subgroup', 'title', 'x', 'y']);
+    assert.ok(Number.isInteger(note.subgroup) && graph.subgroups[note.subgroup].group === note.group, 'a note belongs to a sub-folder of its own group');
     assert.ok(Number.isFinite(note.x) && Number.isFinite(note.y));
     assert.ok(Number.isFinite(note.modified) && note.modified > 0, 'real files have a modification time');
     assert.ok(Number.isInteger(note.group) && note.group < graph.groups.length);
@@ -467,11 +471,31 @@ function syntheticDrawLimitView(noteCount) {
 }
 
 // Runs media/graph.js against a minimal fake DOM and returns what the page shows after receiving `graph`.
-function runWebview(graph) {
+// The fake canvas context records every fillText call (text, position, alignment) of the frames run by `frame()`.
+// options.savedState: what the webview state API returns (for example a saved view).
+function runWebview(graph, options = {}) {
   const vm = require('vm');
-  const fakeContext = new Proxy({}, { get: (target, name) => (name === 'measureText' ? () => ({ width: 10 }) : () => fakeContext), set: () => true });
+  const texts = [];
+  const contextState = { textAlign: 'start', textBaseline: 'alphabetic' };
+  const fakeContext = new Proxy(contextState, {
+    get: (target, name) => {
+      if (name === 'measureText') {
+        return (text) => ({ width: 7 * String(text).length });
+      }
+      if (name === 'fillText') {
+        return (text, x, y) => texts.push({ text: String(text), x, y, align: target.textAlign, baseline: target.textBaseline });
+      }
+      return name in target ? target[name] : () => fakeContext;
+    },
+    set: (target, name, value) => {
+      target[name] = value;
+      return true;
+    },
+  });
+  const frames = [];
   const makeElement = () => {
     const element = {
+      attributes: {},
       children: [],
       hidden: false,
       textContent: '',
@@ -491,8 +515,13 @@ function runWebview(graph) {
       querySelector: () => null,
       scrollTo() {},
       scrollIntoView() {},
-      setAttribute() {},
-      removeAttribute() {},
+      setAttribute(name, value) {
+        element.attributes[name] = String(value);
+      },
+      getAttribute: (name) => element.attributes[name],
+      removeAttribute(name) {
+        delete element.attributes[name];
+      },
       listeners: {},
       addEventListener(type, listener) {
         (element.listeners[type] = element.listeners[type] || []).push(listener);
@@ -511,10 +540,15 @@ function runWebview(graph) {
       createElement: makeElement,
       body: makeElement(),
     },
-    acquireVsCodeApi: () => ({ postMessage() {}, getState: () => null, setState() {} }),
+    acquireVsCodeApi: () => ({ postMessage() {}, getState: () => options.savedState || null, setState() {} }),
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
     addEventListener: (type, listener) => listeners.push(listener),
-    requestAnimationFrame: () => 0,
+    requestAnimationFrame: (callback) => frames.push(callback),
+    Path2D: class {
+      moveTo() {}
+      lineTo() {}
+      arc() {}
+    },
     ResizeObserver: class { observe() {} },
     MutationObserver: class { observe() {} },
     devicePixelRatio: 1,
@@ -540,6 +574,18 @@ function runWebview(graph) {
     select: byId('changedWindow'),
     tiles: byId('tiles'),
     intervals: intervals.active,
+    unlinkedButton: byId('unlinkedButton'),
+    // Runs the pending animation frames and returns the texts drawn on the canvas in the last one. The fake
+    // clock stands still, so a running fade asks for frames forever; a few are enough.
+    frame() {
+      let last = [];
+      for (let run = 0; run < 3 && frames.length > 0; run++) {
+        texts.length = 0;
+        frames.shift()();
+        last = texts.slice();
+      }
+      return last;
+    },
     choose(id) {
       byId('changedWindow').value = id;
       byId('changedWindow').listeners.change.forEach((listener) => listener());
@@ -594,6 +640,92 @@ test('recency payload: modified is the file time in epoch ms, null when the file
   assert.ok(unknownCases.length === 3);
   delete view.modified;
   assert.ok(buildGraphPayload({ folderKey: 'k', folderCount: 1, view, layout }).notes.every((n) => n.modified === null));
+});
+
+// A laid-out payload: 4 groups with 5 sub-folders each; in every sub-folder each second note links to the
+// sub-folder's first note, the others have no link.
+async function laidOutPayload(noteCount) {
+  const { computeLayout } = require(path.join(extensionDir, 'lib/layout.js'));
+  const { buildGraphPayload } = require(path.join(extensionDir, 'graph-panel.js'));
+  const notes = Array.from({ length: noteCount }, (_, index) => ({
+    path: `g${index % 4}/s${Math.floor(index / 4) % 5}/n${index}.md`,
+    group: `g${index % 4}`,
+    title: `Note number ${index}`,
+    description: '',
+    isIndex: false,
+  }));
+  const folders = new Map();
+  notes.forEach((note) => {
+    const folder = note.path.slice(0, note.path.lastIndexOf('/'));
+    folders.set(folder, [...(folders.get(folder) || []), note.path]);
+  });
+  const edges = [...folders.values()].flatMap((members) =>
+    members.filter((_, position) => position % 2 === 1).map((from) => ({ from, to: members[0], type: 'wikilink', line: 1 }))
+  );
+  const inDegree = new Map(notes.map((note) => [note.path, 0]));
+  const outDegree = new Map(notes.map((note) => [note.path, 0]));
+  edges.forEach((edge) => {
+    outDegree.set(edge.from, 1);
+    inDegree.set(edge.to, inDegree.get(edge.to) + 1);
+  });
+  const groups = ['g0', 'g1', 'g2', 'g3'].map((id) => ({ id, label: id, notes: notes.filter((note) => note.group === id) }));
+  const graph = { root: 'synthetic', notes, edges, dead: [], ambiguous: [], inDegree, outDegree, groups, complete: true };
+  const layout = await computeLayout(graph);
+  const view = { name: 'synthetic', graph, issues: [], rules: {}, activity: { durations: [], events: [], seq: 0 } };
+  return buildGraphPayload({ folderKey: 'k', folderCount: 1, view, layout });
+}
+
+// Screen box of a recorded fillText call (the fake font is 13 px high, 7 px per character).
+function textBox(entry) {
+  const width = 7 * entry.text.length;
+  const left = entry.align === 'center' ? entry.x - width / 2 : entry.x;
+  const top = entry.baseline === 'middle' ? entry.y - 6.5 : entry.baseline === 'top' ? entry.y : entry.y - 13;
+  return { left, top, right: left + width, bottom: top + 13 };
+}
+
+test('labels: at most 25 per frame at every zoom, never overlapping; zoomed out only group labels', async () => {
+  const payload = await laidOutPayload(2000);
+  const group = payload.groups[0];
+  const groupTexts = new Set(payload.groups.map((g) => g.label));
+  for (const scale of [0.15, 0.5, 0.9, 1.4, 3]) {
+    const view = { scale, x: 400 - group.x * scale, y: 300 - group.y * scale };
+    const page = runWebview(payload, { savedState: { folderKey: 'k', view } });
+    const drawn = page.frame();
+    const labels = drawn.filter((entry) => !entry.text.startsWith(' ')); // a pill's detail continues its label
+    assert.ok(labels.length > 0, `labels at zoom ${scale}`);
+    assert.ok(labels.length <= 25, `${labels.length} labels at zoom ${scale}`);
+    const boxes = drawn.map(textBox);
+    boxes.forEach((box, i) => boxes.slice(i + 1).forEach((other, k) => {
+      const overlap = box.left < other.right && box.right > other.left && box.top < other.bottom && box.bottom > other.top;
+      assert.ok(!overlap, `"${drawn[i].text}" covers "${drawn[i + 1 + k].text}" at zoom ${scale}`);
+    }));
+    if (scale === 0.15) {
+      assert.ok(labels.every((entry) => groupTexts.has(entry.text)), 'zoomed out, only groups are labelled');
+    }
+    if (scale === 3) {
+      assert.ok(labels.some((entry) => entry.text.startsWith('Note number')), 'zoomed in, note titles appear');
+    }
+  }
+});
+
+test('webview: the unlinked toggle hides and shows the notes without links; group labels count the linked notes', async () => {
+  const payload = await laidOutPayload(400);
+  const linked = payload.notes.filter((note) => note.inDegree + note.outDegree > 0).length;
+  const page = runWebview(payload);
+  assert.strictEqual(page.list.children.length, 400);
+  assert.strictEqual(page.unlinkedButton.attributes['aria-pressed'], 'true');
+  assert.strictEqual(page.unlinkedButton.textContent, `Unlinked notes (${400 - linked})`);
+  page.unlinkedButton.listeners.click.forEach((listener) => listener());
+  assert.strictEqual(page.list.children.length, linked, 'only linked notes stay in the keyboard list');
+  assert.strictEqual(page.unlinkedButton.attributes['aria-pressed'], 'false');
+  page.unlinkedButton.listeners.click.forEach((listener) => listener());
+  assert.strictEqual(page.list.children.length, 400);
+
+  const group = payload.groups[0];
+  const view = { scale: 1, x: 400 - group.x, y: 300 - group.y };
+  const drawn = runWebview(payload, { savedState: { folderKey: 'k', view } }).frame();
+  const groupLinked = payload.notes.filter((note) => note.group === 0 && note.inDegree + note.outDegree > 0).length;
+  assert.ok(drawn.some((entry) => entry.text === ` ${group.count} · ${groupLinked} linked`), 'the group label carries the number of notes and of linked notes');
 });
 
 test('webview: no side panel; a selected note is announced; double-click and Enter paths stay; recent-changes tile and window select', () => {
