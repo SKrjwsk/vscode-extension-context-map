@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" alt="Context Map logo" width="96">
+
 # Context Map
 
 **A VS Code extension that draws how the Markdown notes of the open folder link to each other and lists what is broken: dead links, ambiguous wikilinks, notes missing a field you require.**
@@ -11,9 +13,9 @@ A folder of Markdown notes (specs, decisions, runbooks, a knowledge base) grows 
 
 Context Map reads the open folder, resolves every link and shows two things: a graph of how the notes connect, grouped by folder, and a list of the broken spots. It works on any folder. What counts as a problem in your notes (a required field, an index file name, an orphan) is a setting, not something baked into the extension.
 
-![The graph view on synthetic notes: one cluster per top-level folder, issues marked in red](./docs/preview.png)
+![The graph view on a synthetic team handbook: one disc per top-level folder with its linked notes in the core, issues ringed in red, tiles with issues, links and recent changes below](./docs/preview.png)
 
-[Open the live preview](https://skrjwsk.github.io/vscode-extension-context-map/preview.html) (static page, synthetic data; source: [`docs/preview.html`](./docs/preview.html)).
+[Open the live preview](https://skrjwsk.github.io/vscode-extension-context-map/preview.html) (static page, synthetic data, built from the extension's own code by [`docs/make-preview.js`](./docs/make-preview.js)).
 
 ## Install
 
