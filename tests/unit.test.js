@@ -995,6 +995,97 @@ test('layout: the sub-folder is the folder one level below the group folder', ()
   assert.strictEqual(subfolderOf('team/docs/x/a.md', 'team/docs'), 'x');
 });
 
+// ---------- dominated groups ----------
+
+// One group 'area': `inside` notes spread over the children of 'big', `direct` notes directly in 'big',
+// `elsewhere` notes in each of the folders 'side-a' and 'side-b'.
+function dominatedGroupNotes({ children = 4, inside = 400, direct = 20, elsewhere = 10, deeper = [] } = {}) {
+  const paths = [];
+  for (let i = 0; i < inside; i++) {
+    paths.push(`area/${deeper.join('/')}${deeper.length ? '/' : ''}big/c${i % children}/n${i}.md`);
+  }
+  for (let i = 0; i < direct; i++) {
+    paths.push(`area/${deeper.join('/')}${deeper.length ? '/' : ''}big/d${i}.md`);
+  }
+  for (const side of ['side-a', 'side-b']) {
+    for (let i = 0; i < elsewhere; i++) {
+      paths.push(`area/${side}/s${i}.md`);
+    }
+  }
+  return { notes: paths.map((path) => ({ path, group: 'area', isIndex: false })), edges: [] };
+}
+
+const segmentsOfPaths = (graph) => graph.notes.map((note) => lib('layout.js').segmentsBelowGroup(note.path, 'area'));
+
+test('dominant group: a folder with more than 60 % of a group of more than 200 notes is descended into', () => {
+  const { dominantChain } = lib('layout.js');
+  assert.deepStrictEqual(dominantChain(segmentsOfPaths(dominatedGroupNotes())), ['big']);
+});
+
+test('dominant group: the thresholds are exclusive (60 % exactly, 200 notes exactly)', () => {
+  const { dominantChain } = lib('layout.js');
+  const withShare = (dominant, others) => [
+    ...Array.from({ length: dominant }, () => ['big']),
+    ...Array.from({ length: others }, () => ['other']),
+  ];
+  assert.deepStrictEqual(dominantChain(withShare(300, 200)), [], '300 of 500 is exactly 60 %');
+  assert.deepStrictEqual(dominantChain(withShare(301, 199)), ['big']);
+  assert.deepStrictEqual(dominantChain(withShare(200, 0)), [], 'exactly 200 notes is still a small group');
+  assert.deepStrictEqual(dominantChain(withShare(201, 0)), ['big']);
+});
+
+test('dominant group: the descent repeats while the rule holds, at most 4 folders deep', () => {
+  const { dominantChain } = lib('layout.js');
+  const nested = (names) => Array.from({ length: 300 }, (_, i) => [...names, `leaf${i % 3}`]);
+  assert.deepStrictEqual(dominantChain(nested(['a', 'b'])), ['a', 'b']);
+  assert.deepStrictEqual(dominantChain(nested(['a', 'b', 'c', 'd', 'e', 'f'])), ['a', 'b', 'c', 'd']);
+  const split = [...nested(['a']), ...Array.from({ length: 100 }, () => ['a', 'other'])];
+  assert.deepStrictEqual(dominantChain(split), ['a'], 'no folder below the first one holds more than 60 %');
+});
+
+test('dominant group: sub-clusters are the children of the dominant folder, labelled with the path prefix', async () => {
+  const layout = await computeLayout(dominatedGroupNotes());
+  const labels = layout.subgroups.map((subgroup) => [subgroup.label, subgroup.count]);
+  assert.deepStrictEqual(labels, [['big', 20], ['big/c0', 100], ['big/c1', 100], ['big/c2', 100], ['big/c3', 100], ['side-a', 10], ['side-b', 10]]);
+});
+
+test('dominant group: notes directly in the dominant folder form one cluster named after that folder', () => {
+  const { subclusterOf } = lib('layout.js');
+  assert.deepStrictEqual(subclusterOf(['big'], ['big']), { id: 'big', label: 'big' });
+  assert.deepStrictEqual(subclusterOf(['big', 'x', 'y'], ['big']), { id: 'big/x', label: 'big/x' });
+  assert.deepStrictEqual(subclusterOf(['other', 'x'], ['big']), { id: 'other', label: 'other' });
+  assert.deepStrictEqual(subclusterOf([], ['big']), { id: '', label: '' });
+  assert.deepStrictEqual(subclusterOf(['big', 'mid'], ['big', 'mid']), { id: 'big/mid', label: 'mid' });
+});
+
+test('dominant group: a deeper chain puts the whole prefix into the labels', async () => {
+  const layout = await computeLayout(dominatedGroupNotes({ deeper: ['top'] }));
+  const labels = layout.subgroups.map((subgroup) => subgroup.label).sort();
+  assert.deepStrictEqual(labels, ['big', 'side-a', 'side-b', 'top/big/c0', 'top/big/c1', 'top/big/c2', 'top/big/c3']);
+});
+
+test('dominant group: the layout is deterministic, also when the listing order differs', async () => {
+  const graph = dominatedGroupNotes();
+  const reversed = { notes: [...graph.notes].reverse(), edges: [] };
+  const first = await computeLayout(graph);
+  const second = await computeLayout(reversed);
+  const positions = (g, layout) => new Map(g.notes.map((note, i) => [note.path, layout.notes[i]]));
+  const a = positions(graph, first);
+  const b = positions(reversed, second);
+  for (const [path, position] of a) {
+    assert.deepStrictEqual([position.x, position.y], [b.get(path).x, b.get(path).y], path);
+  }
+  assert.deepStrictEqual(first.subgroups, second.subgroups);
+});
+
+test('dominant group: balanced and small groups keep the first folder level', async () => {
+  const balanced = dominatedGroupNotes({ inside: 100, direct: 0, elsewhere: 100 });
+  const layout = await computeLayout(balanced);
+  assert.deepStrictEqual(layout.subgroups.map((subgroup) => subgroup.label), ['big', 'side-a', 'side-b']);
+  const small = await computeLayout(dominatedGroupNotes({ inside: 150, direct: 0, elsewhere: 1 }));
+  assert.deepStrictEqual(small.subgroups.map((subgroup) => subgroup.label), ['big', 'side-a', 'side-b']);
+});
+
 test('layout: works on a graph built by graph.js', async () => {
   const { graph } = await load({ 'a/x.md': '[[y]]', 'b/y.md': '[[x]]', 'README.md': '' });
   const layout = await computeLayout(graph);

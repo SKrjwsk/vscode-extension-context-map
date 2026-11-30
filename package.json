@@ -29,6 +29,7 @@
   "engines": {
     "vscode": "^1.80.0"
   },
+  "icon": "media/icon.png",
   "main": "./extension.js",
   "activationEvents": [
     "onView:contextMap.issues",
