@@ -396,7 +396,10 @@ const PREVIEW_CSS = `
 }
 `;
 
-const PREVIEW_BAR = `<div id="previewBar"><strong>Context Map</strong><span>Static preview of the graph view on synthetic data (a fictional team handbook). Scroll to zoom, drag to pan, click a note, try the tiles.</span></div>
+// The project logo, inlined as a data URI so the page stays self-contained (favicon and the bar).
+const LOGO_URI = 'data:image/svg+xml;base64,' + fs.readFileSync(path.join(__dirname, 'logo.svg')).toString('base64');
+
+const PREVIEW_BAR = `<div id="previewBar"><img src="${LOGO_URI}" alt="" width="18" height="18"><strong>Context Map</strong><span>Static preview of the graph view on synthetic data (a fictional team handbook). Scroll to zoom, drag to pan, click a note, try the tiles.</span></div>
 <div id="previewToast" role="status" hidden></div>`;
 
 // Stands in for the extension host: answers 'ready' with the graph, turns ages into times at page load.
@@ -453,10 +456,10 @@ function readMedia(name) {
 function buildPage(payload, ageTable) {
   const placeholders = { styleUri: 'STYLE_URI', recencyUri: 'RECENCY_URI', scriptUri: 'SCRIPT_URI' };
   let html = buildHtml({ nonce: 'NONCE', cspSource: 'CSP_SOURCE', ...placeholders });
-  const csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+  const csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
   const replacements = [
     [/<meta http-equiv="Content-Security-Policy" content="[^"]*">/, `<meta http-equiv="Content-Security-Policy" content="${csp}">`],
-    [/<title>[^<]*<\/title>/, '<title>Context Map preview</title>'],
+    [/<title>[^<]*<\/title>/, `<title>Context Map preview</title>\n<link rel="icon" type="image/svg+xml" href="${LOGO_URI}">`],
     [/<link rel="stylesheet" href="STYLE_URI">/, `<style>\n${readMedia('graph.css')}\n${PREVIEW_CSS}</style>`],
     [/<body>/, `<body class="vscode-dark">\n${PREVIEW_BAR}`],
     [/<script nonce="NONCE" src="RECENCY_URI"><\/script>/, `${inlineScript(readMedia('recency.js'))}\n${inlineScript(hostStubScript(payload, ageTable))}`],
