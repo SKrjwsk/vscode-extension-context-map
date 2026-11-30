@@ -70,7 +70,7 @@ An ignored folder is never entered, which is also the fastest way to skip a huge
 
 ![Diagram: the open folder is read through the VS Code file API, goes through scan, parse, graph and rules in lib/, and feeds the Issues view, the Problems panel and the graph view](./docs/how-it-works.svg)
 
-- **Scan.** Lists Markdown files under your include and exclude globs, skips symlinks, stops at `contextMap.maxFiles` (5000 by default) and does not read files above `contextMap.maxFileSizeKb` (512 by default).
+- **Scan.** Lists Markdown files under your include and exclude globs, skips symlinks, stops at `contextMap.maxFiles` (10000 by default) and does not read files above `contextMap.maxFileSizeKb` (512 by default).
 - **Parse.** Reads the frontmatter (a small YAML subset) and extracts links with their line numbers: wikilinks (`[[name]]`, with alias, heading or embed), Markdown links to `.md` files, and paths in backticks that name an existing note. Links in code blocks, code spans and HTML comments are ignored.
 - **Graph.** Resolves each link inside the workspace folder. One match is an edge, several matches make a wikilink ambiguous, none makes it dead. Notes get a group from the first `groupDepth` folder segments.
 - **Rules.** Turn the graph and your settings into issues. Seven rules, each switched on or off separately.
@@ -98,7 +98,7 @@ All settings are under `contextMap.` and can differ per workspace folder.
 - `requiredFields`: list of `{ glob, fields }`, fields that matching notes must have (default empty)
 - `useIgnoreFiles`: read `.contextmapignore` files (default on)
 - `pathLinks`: count a path in backticks as a link when it names an existing note (default on)
-- `maxFiles`, `maxFileSizeKb`: scan limits (defaults 5000 and 512)
+- `maxFiles`, `maxFileSizeKb`: scan limits (defaults 10000 and 512)
 - `rules.deadLink`, `rules.ambiguousWikilink`, `rules.fileWarning`, `rules.requiredFields`: on by default
 - `rules.missingDescription`, `rules.orphan`, `rules.folderWithoutIndex`: off by default
 

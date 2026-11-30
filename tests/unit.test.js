@@ -150,7 +150,7 @@ test('settings: defaults, validation and reporting', () => {
     (message) => reports.push(message)
   );
   assert.strictEqual(custom.groupDepth, 1);
-  assert.strictEqual(custom.maxFiles, 5000);
+  assert.strictEqual(custom.maxFiles, 10000);
   assert.strictEqual(custom.pathLinks, true);
   assert.deepStrictEqual(custom.include, ['*.md']);
   assert.strictEqual(custom.requiredFields.length, 1);

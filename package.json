@@ -201,7 +201,7 @@
         "contextMap.maxFiles": {
           "type": "integer",
           "minimum": 1,
-          "default": 5000,
+          "default": 10000,
           "scope": "resource",
           "description": "Maximum number of notes to scan. When reached, the scan stops and rules that need the whole folder are suspended."
         },

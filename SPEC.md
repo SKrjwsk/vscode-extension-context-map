@@ -100,7 +100,7 @@ All settings have `resource` scope, so each workspace folder can have its own va
 - `contextMap.groupDepth` (integer ≥ 1, default 1), `contextMap.descriptionField`, `contextMap.indexFileNames` (file names), `contextMap.orphanIgnore` (globs), `contextMap.requiredFields`, `contextMap.rules.<rule>` (boolean)
 - `contextMap.useIgnoreFiles` (boolean, default `true`): read `.contextmapignore` files (below); `false` ignores them
 - `contextMap.pathLinks` (boolean, default `true`): paths in backticks create edges
-- `contextMap.maxFiles` (default 5000), `contextMap.maxFileSizeKb` (default 512; larger files are notes without parsing, with a warning)
+- `contextMap.maxFiles` (default 10000), `contextMap.maxFileSizeKb` (default 512; larger files are notes without parsing, with a warning)
 - Glob syntax (`lib/glob.js`): `*`, `**`, `?`, `{a,b}`, matched against the path relative to the workspace folder; a pattern without `/` matches a file or folder name at any depth. An invalid pattern or a malformed `requiredFields` entry is skipped and reported once in the "Context Map" output channel
 
 ## Ignore files (`.contextmapignore`)
