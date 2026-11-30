@@ -26,7 +26,7 @@ A VS Code extension that shows how the Markdown notes of the open folder connect
 - Defaults may name only universal artefacts: `README.md`, `index.md`, `CHANGELOG.md` and the tool, build and cache folders of the default `contextMap.exclude` (listed under Settings; source `lib/settings.js`)
 - Groups are derived from the workspace folder (see Data model); no folder name has a special meaning
 - Rules that depend on a convention are off by default and configured by globs and field names, never coded
-- Tests, fixtures, README, screenshots and the preview use synthetic data; none mentions a real project
+- Tests, fixtures, README and screenshots use synthetic data; none mentions a real project
 
 ## Constraints
 - CommonJS, no npm dependencies at runtime or build time, `engines.vscode ^1.80.0`, Node 16 syntax and APIs
@@ -194,5 +194,5 @@ All in `lib/limits.js`; an oversized input is cut or skipped, never a crash, and
 - CI on push and pull request: `tests/run-tests.sh`, `node --check` on every `.js`, `build.sh`; `permissions: contents: read`, actions pinned to a commit SHA, `persist-credentials: false`; Dependabot for `github-actions`
 - `.editorconfig`, `.gitignore` (`dist/`, `.DS_Store`, `node_modules/`), `.gitattributes` (`*.vsix` and `*.png` binary, `tests/` and `.github/` `export-ignore`)
 - `package.json` with `publisher`, `license`, `icon` (grayscale), `repository`, `bugs`, `homepage`
-- `docs/` with the static preview on synthetic data (also served by GitHub Pages); packaged `.vsix` in the repo root, exactly one version
+- `docs/` with the logo, icon, diagram and a screenshot on synthetic data; packaged `.vsix` in the repo root, exactly one version
 - Conventional Commits in English; one clean initial commit before the first push; security review by an independent reviewer before the first push
