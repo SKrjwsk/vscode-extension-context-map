@@ -4,8 +4,8 @@
 // reach the page only through textContent, setAttribute on inert attributes, and canvas fillText.
 (function () {
   const vscodeApi = acquireVsCodeApi();
+  const recency = window.ContextMapRecency;
 
-  const MAX_NEIGHBOURS_LISTED = 200;
   const MIN_SCALE = 0.05;
   const MAX_SCALE = 8;
   const CLICK_DISTANCE = 4;
@@ -43,6 +43,14 @@
   const ISSUE_MARK_FULL_ZOOM = 1.2; // issue rings and dead-link stubs reach full size and strength at this zoom
   const ISSUE_MARK_MIN_ALPHA = 0.4;
   const CLUSTER_GLOW_ALPHA = { dark: 0.1, light: 0.06 };
+  const RECENCY_FADE_MS = 220; // dimming of the notes outside the chosen window
+  const OUTSIDE_WINDOW_ALPHA = 0.1; // notes and edges that did not change within the window
+  const OUTSIDE_EDGE_FACTOR = 0.2;
+  const RECENT_EDGE_FACTOR = 1.5; // edges between notes that changed within the window
+  const RECENT_HALO_ALPHA = 0.3;
+  const RECENT_HALO_RADIUS = 2.6; // in note radii
+  const RECENT_CORE_RADIUS = 0.45;
+  const RECENT_CORE_MIN_SCREEN_RADIUS = 1.2; // a core smaller than this on screen only adds noise
   const PULSE_MS = 1400;
   const MAX_PULSES = 10;
   const KNOWN_EVENT_KINDS = new Set(['created', 'changed', 'deleted']);
@@ -68,7 +76,8 @@
     tooltip: byId('tooltip'),
     message: byId('message'),
     banner: byId('banner'),
-    panel: byId('panel'),
+    announce: byId('announce'),
+    changedWindow: byId('changedWindow'),
     search: byId('search'),
     matchCount: byId('matchCount'),
     edgeFilters: byId('edgeFilters'),
@@ -86,8 +95,6 @@
   const state = {
     graph: null,
     adjacency: [], // per note: [{ other, type }] (both directions)
-    incoming: [],
-    outgoing: [],
     radii: [], // nominal on-screen radius per note at zoom 1; see worldRadius()
     titleOrder: [], // note indexes by in-degree, highest first: the order titles compete for room
     edgeBuckets: [],
@@ -124,6 +131,9 @@
     groupExtents: [], // per group: radius in world units that holds most of its notes, for the cluster glow
     vignette: null, // cached background gradient for the current size
     hudText: '',
+    changed: { window: null, strength: null, from: 0, to: 0, startedAt: 0 }, // chosen window; strength per note, see recency.strengthOf
+    frameRecency: 0, // how far the window is applied in the frame being drawn (0 to 1, animated)
+    ticker: null, // { id, interval } while a window is chosen and the page is visible
   };
 
   // ---------- text and DOM helpers ----------
@@ -234,8 +244,6 @@
   function indexGraph(graph) {
     const count = graph.notes.length;
     state.adjacency = graph.notes.map(() => []);
-    state.incoming = graph.notes.map(() => []);
-    state.outgoing = graph.notes.map(() => []);
     state.radii = graph.notes.map(noteRadius);
     state.titleOrder = graph.notes.map((_, index) => index).sort((a, b) => graph.notes[b].inDegree - graph.notes[a].inDegree || a - b);
     state.edgeBuckets = [];
@@ -246,8 +254,6 @@
       }
       state.adjacency[from].push({ other: to, type });
       state.adjacency[to].push({ other: from, type });
-      state.outgoing[from].push({ other: to, type });
-      state.incoming[to].push({ other: from, type });
       const crossGroup = graph.notes[from].group !== graph.notes[to].group;
       const key = (graph.notes[from].group * graph.edgeTypes.length + type) * 2 + (crossGroup ? 1 : 0);
       if (!buckets.has(key)) {
@@ -405,6 +411,93 @@
     state.viewAnimation = null;
   }
 
+  // ---------- recency of changes (brightness only; the hue stays the group colour) ----------
+
+  function modifiedTimes() {
+    return state.graph.notes.map((note) => note.modified);
+  }
+
+  // Brightness per note for the chosen window (see recency.strengthOf); null when no window is chosen.
+  function recomputeStrength() {
+    const { window: chosen } = state.changed;
+    if (!state.graph || chosen === null) {
+      return;
+    }
+    const now = Date.now();
+    state.changed.strength = Float32Array.from(state.graph.notes, (note) => recency.strengthOf(note.modified, now, chosen.ms));
+  }
+
+  function recencyAmount(now) {
+    const { from, to, startedAt } = state.changed;
+    const progress = prefersReducedMotion() ? 1 : Math.min(1, (now - startedAt) / RECENCY_FADE_MS);
+    return from + (to - from) * easeOutCubic(progress);
+  }
+
+  function isRecencySettled(now) {
+    return prefersReducedMotion() || now - state.changed.startedAt >= RECENCY_FADE_MS;
+  }
+
+  function setChangedWindow(id) {
+    const chosen = recency.windowById(id);
+    const now = performance.now();
+    state.changed.from = recencyAmount(now);
+    state.changed.to = chosen === null ? 0 : 1;
+    state.changed.startedAt = now;
+    state.changed.window = chosen;
+    dom.changedWindow.value = chosen === null ? '' : chosen.id;
+    recomputeStrength();
+    updateTicker();
+    if (state.graph) {
+      renderRecentTile();
+    }
+    scheduleSave();
+    requestDraw();
+  }
+
+  // A timer runs only while a window is chosen and the page is visible; it keeps the window and the counts current.
+  function updateTicker() {
+    const interval = recency.tickIntervalMs(state.changed.window === null ? null : state.changed.window.ms);
+    const wanted = interval !== null && !document.hidden;
+    if (!wanted || (state.ticker !== null && state.ticker.interval !== interval)) {
+      clearInterval(state.ticker === null ? undefined : state.ticker.id);
+      state.ticker = null;
+    }
+    if (wanted && state.ticker === null) {
+      state.ticker = { interval, id: setInterval(onTick, interval) };
+    }
+  }
+
+  function onTick() {
+    if (!state.graph) {
+      return;
+    }
+    recomputeStrength();
+    renderRecentTile();
+    requestDraw();
+  }
+
+  function onVisibilityChange() {
+    updateTicker();
+    if (!document.hidden && state.graph) {
+      onTick();
+    }
+  }
+
+  // Alpha factor of a note for the chosen window: 1 for unknown age and while no window is applied.
+  function recencyFactor(index) {
+    const strength = state.changed.strength;
+    if (strength === null || state.frameRecency === 0 || strength[index] === recency.UNKNOWN) {
+      return 1;
+    }
+    const target = strength[index] === recency.OUTSIDE ? OUTSIDE_WINDOW_ALPHA : strength[index];
+    return 1 - state.frameRecency * (1 - target);
+  }
+
+  function isChangedInWindow(index) {
+    const strength = state.changed.strength;
+    return strength !== null && strength[index] >= 0;
+  }
+
   function selectedPath() {
     return state.graph && state.selected >= 0 ? state.graph.notes[state.selected].path : null;
   }
@@ -417,6 +510,8 @@
     state.selected = findNote(isNewFolder ? beginFolder(graph) : keptPath);
     startPulses(isNewFolder);
     recomputeVisibility();
+    state.changed.strength = null;
+    recomputeStrength();
     renderAll();
     fitIfNeeded();
     requestDraw();
@@ -458,6 +553,11 @@
     state.hiddenRules = matches ? stringSet(saved.hiddenRules) : new Set();
     state.query = matches && typeof saved.query === 'string' ? saved.query : '';
     dom.search.value = state.query;
+    const savedWindow = matches && typeof saved.changedWindow === 'string' ? recency.windowById(saved.changedWindow) : null;
+    state.changed.window = savedWindow;
+    state.changed.from = state.changed.to = savedWindow === null ? 0 : 1;
+    dom.changedWindow.value = savedWindow === null ? '' : savedWindow.id;
+    updateTicker();
     const savedView = matches ? saved.view : null;
     const viewIsValid = savedView && [savedView.scale, savedView.x, savedView.y].every(Number.isFinite);
     state.view = viewIsValid ? { scale: clampScale(savedView.scale), x: savedView.x, y: savedView.y } : { scale: 1, x: 0, y: 0 };
@@ -481,6 +581,7 @@
         hiddenEdgeTypes: [...state.hiddenEdgeTypes],
         hiddenRules: [...state.hiddenRules],
         query: state.query,
+        changedWindow: state.changed.window === null ? null : state.changed.window.id,
         selectedPath: selectedPath(),
         view: state.view,
       });
@@ -517,16 +618,6 @@
     const points = drawnGroupIndexes().map((index) => state.graph.groups[index]);
     state.graph.notes.forEach((note, index) => {
       if (state.visible[index] === 1) {
-        points.push(note);
-      }
-    });
-    return points;
-  }
-
-  function groupPoints(groupIndex) {
-    const points = [state.graph.groups[groupIndex]];
-    state.graph.notes.forEach((note, index) => {
-      if (note.group === groupIndex && isNoteDrawn(index)) {
         points.push(note);
       }
     });
@@ -620,6 +711,10 @@
     const now = performance.now();
     stepViewAnimation(now);
     state.frameFocus = focusAmount(now);
+    state.frameRecency = recencyAmount(now);
+    if (state.changed.window === null && isRecencySettled(now)) {
+      state.changed.strength = null;
+    }
     if (state.highlight === null && isFocusSettled(now)) {
       state.focus.set = null;
       state.focus.anchor = -1;
@@ -644,7 +739,7 @@
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     drawLabels();
     renderHud();
-    if (state.viewAnimation || !isFocusSettled(now)) {
+    if (state.viewAnimation || !isFocusSettled(now) || !isRecencySettled(now)) {
       requestDraw();
     }
   }
@@ -757,14 +852,19 @@
     const bounds = visibleWorldBounds();
     const minLength = MIN_EDGE_SCREEN_LENGTH / state.view.scale;
     const crossStride = crossGroupEdgeStride();
+    const byRecency = state.changed.strength !== null && state.frameRecency > 0;
     for (const bucket of state.edgeBuckets) {
       if (!isEdgeTypeShown(bucket.type) || !isGroupShown(bucket.group)) {
         continue;
       }
       const normalAlpha = bucket.crossGroup ? CROSS_GROUP_EDGE_ALPHA : EDGE_ALPHA;
-      context.globalAlpha = normalAlpha + (FADED_EDGE_ALPHA - normalAlpha) * fade;
+      const alpha = normalAlpha + (FADED_EDGE_ALPHA - normalAlpha) * fade;
+      context.globalAlpha = alpha;
       context.strokeStyle = groupColour(bucket.group);
       context.setLineDash(state.graph.edgeTypes[bucket.type] === 'path' ? [3 / state.view.scale, 3 / state.view.scale] : []);
+      // With a window chosen, links between two notes that changed in it are drawn apart from the rest
+      const recentPath = byRecency ? new Path2D() : null;
+      const otherPath = byRecency ? new Path2D() : null;
       context.beginPath();
       const stride = bucket.crossGroup ? crossStride : 1;
       for (const edgeIndex of bucket.edges) {
@@ -773,15 +873,29 @@
         }
         const [from, to] = state.graph.edges[edgeIndex];
         if (state.visible[to] === 1 && isEdgeVisible(notes[from], notes[to], bounds, minLength * minLength)) {
-          context.moveTo(notes[from].x, notes[from].y);
-          context.lineTo(notes[to].x, notes[to].y);
+          const sink = byRecency ? (isEdgeRecent(from, to) ? recentPath : otherPath) : context;
+          sink.moveTo(notes[from].x, notes[from].y);
+          sink.lineTo(notes[to].x, notes[to].y);
         }
       }
-      context.stroke();
+      if (byRecency) {
+        context.globalAlpha = alpha * (1 + (RECENT_EDGE_FACTOR - 1) * state.frameRecency);
+        context.stroke(recentPath);
+        context.globalAlpha = alpha * (1 - state.frameRecency * (1 - OUTSIDE_EDGE_FACTOR));
+        context.stroke(otherPath);
+      } else {
+        context.stroke();
+      }
     }
     context.setLineDash([]);
     context.globalAlpha = 1;
     setBlend(false);
+  }
+
+  // An unknown age counts as recent, so a note without a time never dims its links.
+  function isEdgeRecent(from, to) {
+    const strength = state.changed.strength;
+    return strength[from] !== recency.OUTSIDE && strength[to] !== recency.OUTSIDE;
   }
 
   // The selected note's own edges in the hot colour, over a wider faint stroke that makes them glow; they
@@ -867,7 +981,7 @@
       const angle = stubAngle(note);
       const endX = note.x + Math.cos(angle) * (radius + length);
       const endY = note.y + Math.sin(angle) * (radius + length);
-      const alpha = dimmedAlpha(index) * markAlpha;
+      const alpha = dimmedAlpha(index) * recencyFactor(index) * markAlpha;
       const stub = stubs.at(alpha);
       stub.moveTo(note.x + Math.cos(angle) * radius, note.y + Math.sin(angle) * radius);
       stub.lineTo(endX, endY);
@@ -885,13 +999,14 @@
   function drawNotes() {
     const { notes } = state.graph;
     const bounds = visibleWorldBounds();
+    const recentWindowApplied = state.changed.strength !== null && state.frameRecency > 0;
     setBlend(true);
     notes.forEach((note, index) => {
       if (state.visible[index] !== 1 || !isNoteInBounds(note, bounds)) {
         return;
       }
       const radius = worldRadius(index);
-      const alpha = dimmedAlpha(index);
+      const alpha = dimmedAlpha(index) * recencyFactor(index);
       context.fillStyle = groupColour(note.group);
       if (state.radii[index] > HALO_MIN_RADIUS) {
         context.globalAlpha = alpha * 0.18;
@@ -899,18 +1014,53 @@
         context.arc(note.x, note.y, radius * 2.2, 0, Math.PI * 2);
         context.fill();
       }
+      if (recentWindowApplied && isChangedInWindow(index)) {
+        drawRecentHalo(note, index, radius);
+        context.fillStyle = groupColour(note.group);
+      }
       context.globalAlpha = alpha;
       if (radius * state.view.scale <= SQUARE_DOT_MAX_RADIUS) {
         context.fillRect(note.x - radius, note.y - radius, 2 * radius, 2 * radius);
-        return;
+      } else {
+        context.beginPath();
+        context.arc(note.x, note.y, radius, 0, Math.PI * 2);
+        context.fill();
       }
-      context.beginPath();
-      context.arc(note.x, note.y, radius, 0, Math.PI * 2);
-      context.fill();
+      if (recentWindowApplied && isChangedInWindow(index)) {
+        drawRecentCore(note, index, radius);
+      }
     });
     setBlend(false);
     drawNoteRings(bounds);
     drawSelectionRings();
+  }
+
+  // A soft halo in the group colour around a note that changed within the window; the newer, the stronger.
+  // Additive on dark themes, plain translucent on light ones, so it shows on both.
+  function drawRecentHalo(note, index, radius) {
+    context.fillStyle = groupColour(note.group);
+    context.globalAlpha = RECENT_HALO_ALPHA * state.frameRecency * state.changed.strength[index] * dimmedAlpha(index);
+    const reach = radius * RECENT_HALO_RADIUS;
+    if (reach * state.view.scale <= SQUARE_DOT_MAX_RADIUS * RECENT_HALO_RADIUS) {
+      context.fillRect(note.x - reach, note.y - reach, 2 * reach, 2 * reach);
+      return;
+    }
+    context.beginPath();
+    context.arc(note.x, note.y, reach, 0, Math.PI * 2);
+    context.fill();
+  }
+
+  // A neutral core (the text colour: light on dark themes, dark on light ones), so brightness changes and the hue does not.
+  function drawRecentCore(note, index, radius) {
+    const core = radius * RECENT_CORE_RADIUS;
+    if (core * state.view.scale < RECENT_CORE_MIN_SCREEN_RADIUS) {
+      return;
+    }
+    context.fillStyle = state.theme.foreground;
+    context.globalAlpha = state.frameRecency * state.changed.strength[index] * dimmedAlpha(index);
+    context.beginPath();
+    context.arc(note.x, note.y, core, 0, Math.PI * 2);
+    context.fill();
   }
 
   // Red ring: the note has an issue; it shrinks and softens when zoomed out. Thin ring: an index note.
@@ -926,7 +1076,7 @@
         return;
       }
       const radius = worldRadius(index);
-      const alpha = dimmedAlpha(index);
+      const alpha = dimmedAlpha(index) * recencyFactor(index);
       if (note.issues.some(isRuleShown)) {
         addRing(issueRings.at(alpha * markAlpha), note, radius + issueGap);
       }
@@ -1213,6 +1363,9 @@
       dom.tooltip.append(element('small', '', note.description));
     }
     dom.tooltip.append(element('small', '', `in ${note.inDegree} · out ${note.outDegree}`));
+    if (recency.isKnown(note.modified)) {
+      dom.tooltip.append(element('small', '', `Changed ${recency.formatAge(recency.ageMs(note.modified, Date.now()))}`));
+    }
     for (const rule of note.issues) {
       dom.tooltip.append(element('small', 'issue', ruleText(note, rule)));
     }
@@ -1245,13 +1398,24 @@
   function select(index, options = {}) {
     state.selected = index;
     recomputeHighlight();
-    renderPanel();
     syncActiveOption();
+    announceSelection();
     if (index >= 0 && options.center) {
       centerOn(index);
     }
     scheduleSave();
     requestDraw();
+  }
+
+  // The graph is a canvas: the selected note is read out through the live region.
+  function announceSelection() {
+    if (state.selected < 0) {
+      dom.announce.textContent = 'Selection cleared';
+      return;
+    }
+    const note = state.graph.notes[state.selected];
+    const issues = note.issues.map((rule) => ruleText(note, rule));
+    dom.announce.textContent = [`${noteTitle(note)}, ${displayText(note.path)}`, `in ${note.inDegree}, out ${note.outDegree}`, ...issues].join('. ');
   }
 
   function openNote(index) {
@@ -1475,7 +1639,7 @@
     renderMessage();
     renderFolderButton();
     renderNoteList();
-    renderPanel();
+    renderChangedSelect();
     renderTiles();
   }
 
@@ -1537,7 +1701,6 @@
     recomputeHighlight();
     countShownEdges();
     renderEdgeFilters();
-    renderPanel();
     renderLinksTile();
     scheduleSave();
     requestDraw();
@@ -1601,74 +1764,6 @@
     syncActiveOption();
   }
 
-  function neighbourSection(title, entries) {
-    const section = element('div');
-    section.append(element('h3', '', `${title} (${entries.length})`));
-    const list = element('ul');
-    for (const entry of entries.slice(0, MAX_NEIGHBOURS_LISTED)) {
-      const note = state.graph.notes[entry.other];
-      const button = element('button', '', noteTitle(note));
-      button.type = 'button';
-      button.setAttribute('title', displayText(note.path));
-      button.addEventListener('click', () => select(entry.other, { center: true }));
-      const item = element('li');
-      item.append(button);
-      list.append(item);
-    }
-    section.append(list);
-    if (entries.length > MAX_NEIGHBOURS_LISTED) {
-      section.append(element('p', 'muted', `${entries.length - MAX_NEIGHBOURS_LISTED} more not listed`));
-    }
-    return section;
-  }
-
-  function distinctShownNeighbours(entries) {
-    const seen = new Set();
-    return entries.filter((entry) => {
-      const keep = isEdgeTypeShown(entry.type) && isNoteDrawn(entry.other) && entry.other !== state.selected && !seen.has(entry.other);
-      seen.add(entry.other);
-      return keep;
-    });
-  }
-
-  function renderPanelSummary() {
-    dom.panel.append(
-      element('h2', '', displayText(state.graph.folderName)),
-      element('p', 'muted', `${plural(state.graph.notes.length, 'note')} in ${plural(state.graph.groups.length, 'group')}, ${plural(state.graph.edges.length, 'link')}.`),
-      element('p', 'muted', 'Select a note to see what it links to and what links to it. Double-click, or press Enter, to open it.')
-    );
-  }
-
-  function renderPanel() {
-    dom.panel.replaceChildren();
-    if (!state.graph) {
-      return;
-    }
-    if (state.selected < 0) {
-      renderPanelSummary();
-      return;
-    }
-    const note = state.graph.notes[state.selected];
-    const group = state.graph.groups[note.group];
-    const open = element('button', 'action', 'Open note');
-    open.type = 'button';
-    open.addEventListener('click', () => openNote(state.selected));
-    dom.panel.append(
-      element('h2', '', noteTitle(note)),
-      element('div', 'path', note.path),
-      element('p', 'muted', `Group: ${displayText(group.label)} · in ${note.inDegree} · out ${note.outDegree}`),
-      element('p', '', note.description || 'No description.'),
-      open
-    );
-    for (const rule of note.issues) {
-      dom.panel.append(element('p', 'issue', ruleText(note, rule)));
-    }
-    dom.panel.append(
-      neighbourSection('Linked from', distinctShownNeighbours(state.incoming[state.selected])),
-      neighbourSection('Links to', distinctShownNeighbours(state.outgoing[state.selected]))
-    );
-  }
-
   // ---------- tiles below the graph ----------
 
   const tileBodies = {};
@@ -1688,12 +1783,9 @@
 
   function statsOf(graph) {
     const stats = objectOrEmpty(graph.stats);
-    const health = objectOrEmpty(stats.folderHealth);
     return {
       issuesByRule: listOf(stats.issuesByRule).filter((row) => typeof row.rule === 'string'),
       linksByType: objectOrEmpty(stats.linksByType),
-      folders: listOf(health.folders).filter((row) => typeof row.group === 'string' && typeof row.folder === 'string'),
-      foldersTotal: toCount(health.total),
     };
   }
 
@@ -1727,7 +1819,7 @@
     tileBodies.issues = buildTile('Issues by rule', 'view filter only, settings are not changed');
     tileBodies.time = buildTile('Scan and change time', 'milliseconds');
     tileBodies.links = buildTile('Links by type', 'also filters the graph');
-    tileBodies.folders = buildTile('Folder health', 'share of notes with issues, click to focus');
+    tileBodies.recent = buildTile('Recent changes', 'notes changed in the last…, click to highlight');
     tileBodies.watcher = buildTile('Watcher log', 'last 20 updates');
     durationCanvas = element('canvas', 'duration-chart');
     durationCanvas.setAttribute('aria-hidden', 'true');
@@ -1808,46 +1900,45 @@
     body.append(barRow({ label: 'Dead (no target)', value: toCount(counts.dead), max }), barRow({ label: 'Ambiguous wikilinks', value: toCount(counts.ambiguous), max }));
   }
 
-  function renderFoldersTile() {
-    const { folders, foldersTotal } = statsOf(state.graph);
-    const body = tileBodies.folders;
+  function renderRecentTile() {
+    const body = tileBodies.recent;
     body.replaceChildren();
-    if (folders.length === 0) {
-      body.append(element('p', 'muted', 'No notes.'));
-      return;
-    }
-    for (const entry of folders) {
-      const notes = toCount(entry.notes);
-      const withIssues = toCount(entry.withIssues);
-      const label = entry.folder === '' ? `${displayText(state.graph.folderName)} (root)` : entry.folder;
+    const times = modifiedTimes();
+    const counts = recency.countByWindow(times, Date.now());
+    const max = Math.max(1, times.length);
+    for (const [position, row] of counts.entries()) {
+      const chosen = recency.WINDOWS[position];
+      const active = state.changed.window !== null && state.changed.window.id === chosen.id;
       body.append(
         barRow({
-          label,
-          value: withIssues,
-          max: notes,
-          text: `${withIssues}/${notes}`,
-          title: `${label}: ${plural(notes, 'note')}, ${withIssues} with issues, ${toCount(entry.isolated)} without any link`,
-          onClick: () => focusFolder(entry.group),
+          label: chosen.label,
+          value: row.count,
+          max,
+          pressed: active,
+          title: `${plural(row.count, 'note')} changed in the last ${chosen.label}. Click to ${active ? 'show every note again' : 'highlight them'}.`,
+          onClick: () => setChangedWindow(active ? '' : chosen.id),
         })
       );
     }
-    if (foldersTotal > folders.length) {
-      body.append(element('p', 'muted', `${foldersTotal - folders.length} more folders not listed`));
+    const unknown = recency.countUnknown(times);
+    if (unknown > 0) {
+      body.append(element('p', 'muted', `${plural(unknown, 'note')} without a modification time, always drawn normally.`));
     }
   }
 
-  // Fits the view to the cluster (group) the folder belongs to; a hidden group is shown first.
-  function focusFolder(groupId) {
-    const index = state.graph.groups.findIndex((group) => group.id === groupId);
-    if (index < 0) {
-      return;
+  // Options come from the shared window list; the label is plain text.
+  function renderChangedSelect() {
+    if (dom.changedWindow.children.length === 0) {
+      const options = [{ id: '', label: 'Any' }, ...recency.WINDOWS];
+      dom.changedWindow.append(
+        ...options.map((entry) => {
+          const option = element('option', '', entry.label);
+          option.value = entry.id;
+          return option;
+        })
+      );
     }
-    if (!isGroupShown(index)) {
-      state.hiddenGroupIds.delete(groupId);
-      groupFilterChanged();
-    }
-    fitView(groupPoints(index), { animate: true });
-    requestDraw();
+    dom.changedWindow.value = state.changed.window === null ? '' : state.changed.window.id;
   }
 
   function lastDuration(durations, kind) {
@@ -1953,7 +2044,7 @@
     renderIssuesTile();
     renderTimeTile();
     renderLinksTile();
-    renderFoldersTile();
+    renderRecentTile();
     renderWatcherTile();
   }
 
@@ -2033,6 +2124,8 @@
         requestDraw();
       }
     });
+    dom.changedWindow.addEventListener('change', () => setChangedWindow(dom.changedWindow.value));
+    document.addEventListener('visibilitychange', onVisibilityChange);
     dom.folderButton.addEventListener('click', () => vscodeApi.postMessage({ type: 'changeFolder' }));
     window.addEventListener('message', onHostMessage);
     new ResizeObserver(() => {

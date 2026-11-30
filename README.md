@@ -45,7 +45,7 @@ Nothing is scanned when VS Code starts; the scan runs when you open the view or 
 
 ## Everyday use cases
 
-- **Getting your bearings in an unfamiliar folder.** Open the graph: each top-level folder is a cluster, bigger dots are notes that many others link to, index notes carry labels. Search by title or path, switch a group off in the legend, click a note to see what links to it and what it links to.
+- **Getting your bearings in an unfamiliar folder.** Open the graph: each top-level folder is a cluster, bigger dots are notes that many others link to, index notes carry labels. Search by title or path, switch a group off in the legend, click a note to highlight what links to it and what it links to, hover for its description, double-click (or press Enter) to open it.
 - **Checking links after a rename or a move.** Dead links are errors in the Issues view and in the Problems panel. A Markdown link whose target differs from a real file only by case is reported as such, because it breaks on case-sensitive systems and on GitHub.
 - **Keeping your own note convention.** Say every decision record needs `status` and `date`. Add `{ "glob": "docs/decisions/*.md", "fields": ["status", "date"] }` to `contextMap.requiredFields` and every note that lacks one shows up. Turn on `missingDescription` if each note should carry a description.
 - **Finding what nothing points to.** Turn on `orphan` for notes no other note links to, and `folderWithoutIndex` for folders that have notes but no `README.md` or `index.md`. Both are off by default because they depend on how you organise notes.
@@ -72,6 +72,7 @@ An ignored folder is never entered, which is also the fastest way to skip a huge
 
 - **Scan.** Lists Markdown files under your include and exclude globs, skips symlinks, stops at `contextMap.maxFiles` (10000 by default) and does not read files above `contextMap.maxFileSizeKb` (512 by default).
 - **Parse.** Reads the frontmatter (a small YAML subset) and extracts links with their line numbers: wikilinks (`[[name]]`, with alias, heading or embed), Markdown links to `.md` files, and paths in backticks that name an existing note. Links in code blocks, code spans and HTML comments are ignored.
+- **Recent changes.** The "Changed" menu in the graph toolbar (Any, 30 seconds, 2 minutes, 10 minutes, 1 day, 1 week) keeps notes changed within that time bright with a halo and dims the rest; colour still shows the group, only brightness shows recency. The "Recent changes" tile counts the notes for each window and each row picks that window. Times are file modification times from the last scan and the watcher; notes without one are drawn normally.
 - **Graph.** Resolves each link inside the workspace folder. One match is an edge, several matches make a wikilink ambiguous, none makes it dead. Notes get a group from the first `groupDepth` folder segments.
 - **Rules.** Turn the graph and your settings into issues. Seven rules, each switched on or off separately.
 - **Refresh.** A file watcher re-reads only the notes that changed (size and modified time), then recomputes the graph and the rules from cached results. The Refresh command always rescans everything.

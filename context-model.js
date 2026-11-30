@@ -128,6 +128,11 @@ function makeRecord(entry, settings) {
   };
 }
 
+// Epoch milliseconds, or null when the file system gave none (a failed stat leaves 0).
+function modificationTimeOf(record) {
+  return Number.isFinite(record.mtime) && record.mtime > 0 ? record.mtime : null;
+}
+
 function isUnchanged(record, info, settings) {
   return (
     record !== undefined &&
@@ -237,6 +242,7 @@ class ContextModel {
       issues: state.issues,
       rules: state.settings.rules,
       revision: state.revision,
+      modified: state.modified,
       maxFiles: state.settings.maxFiles,
       name: state.name,
       uri: state.uri,
@@ -302,6 +308,7 @@ class ContextModel {
       parsed: new Map(),
       graph: null,
       revision: 0,
+      modified: new Map(),
       issues: [],
       complete: true,
       folderErrors: [],
@@ -740,6 +747,7 @@ class ContextModel {
     const notes = [...state.parsed.values()].map((record) => record.note);
     state.graph = buildGraph({ rootName: state.name, notes, settings: state.settings, complete: state.complete });
     state.issues = computeIssues(state.graph, state.settings);
+    state.modified = new Map([...state.parsed].map(([path, record]) => [path, modificationTimeOf(record)]));
     state.revision++;
     state.needsRebuild = false;
   }

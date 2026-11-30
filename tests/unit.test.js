@@ -18,6 +18,7 @@ const { computeIssues } = lib('rules.js');
 const { normalizeSettings } = lib('settings.js');
 const { computeLayout } = lib('layout.js');
 const stats = lib('stats.js');
+const recency = require(path.join(root, 'media', 'recency.js'));
 const { isRuleActive, RULE_NAMES } = lib('rules.js');
 
 // ---------- tiny runner ----------
@@ -985,42 +986,69 @@ test('stats: links by type count occurrences; dead and ambiguous are separate', 
   assert.deepStrictEqual(stats.linksByType(graph), { wikilink: 1, mdlink: 1, path: 1, dead: 1, ambiguous: 1 });
 });
 
-test('stats: folder health = share of notes with an issue of an enabled rule, worst first', async () => {
-  const { graph, issues } = await statsFixture();
-  const health = stats.folderHealth(graph, issues);
-  assert.strictEqual(health.total, 5);
-  const byFolder = Object.fromEntries(health.folders.map((entry) => [entry.folder, entry]));
-  assert.deepStrictEqual([byFolder.docs.notes, byFolder.docs.withIssues, byFolder.docs.share], [2, 1, 0.5]);
-  assert.strictEqual(byFolder.docs.group, 'docs');
-  assert.strictEqual(byFolder['docs/sub'].isolated, 1);
-  assert.strictEqual(byFolder['docs/sub'].group, 'docs');
-  assert.strictEqual(health.folders[0].folder, 'docs', 'highest share first');
-  assert.deepStrictEqual(health.folders.slice(1).map((entry) => entry.folder), ['', 'docs/sub', 'x', 'y'], 'ties by path');
-});
-
-test('stats: folder health follows the enabled rules and ignores issues that have no note', async () => {
-  const overrides = { rules: { deadLink: false, ambiguousWikilink: false, folderWithoutIndex: true } };
-  const { graph, issues } = await statsFixture(overrides);
-  assert.ok(issues.some((found) => found.rule === 'folderWithoutIndex'));
-  const health = stats.folderHealth(graph, issues);
-  assert.ok(health.folders.every((entry) => entry.withIssues === 0));
-  assert.deepStrictEqual(stats.issueCountsByRule(issues, ['deadLink']).map((row) => row.count), [0]);
-});
-
-test('stats: the folder list is cut at the limit but reports the total', async () => {
-  const { graph, issues } = await statsFixture();
-  const health = stats.folderHealth(graph, issues, 2);
-  assert.strictEqual(health.folders.length, 2);
-  assert.strictEqual(health.total, 5);
-});
-
 test('stats: computeStats on a graph without notes', async () => {
   const { graph, issues, activeRules } = await statsFixture();
   const empty = await load({});
   const result = stats.computeStats({ graph: empty.graph, issues: empty.issues, activeRules });
-  assert.deepStrictEqual(result.folderHealth, { total: 0, folders: [] });
+  assert.deepStrictEqual(Object.keys(result).sort(), ['issuesByRule', 'linksByType'], 'no folder health');
   assert.strictEqual(result.linksByType.wikilink, 0);
   assert.strictEqual(stats.computeStats({ graph, issues, activeRules }).issuesByRule.length, activeRules.length);
+});
+
+// ---------- recency of changes ----------
+
+const NOW = Date.UTC(2026, 10, 30, 12, 0, 0);
+
+test('recency: windows are ordered, cumulative counts for a given now', () => {
+  assert.deepStrictEqual(recency.WINDOWS.map((w) => w.id), ['30s', '2m', '10m', '1d', '1w']);
+  const ago = (milliseconds) => NOW - milliseconds;
+  const times = [ago(0), ago(10_000), ago(60_000), ago(5 * 60_000), ago(3_600_000), ago(3 * 86_400_000), ago(40 * 86_400_000), null, 0];
+  const counts = recency.countByWindow(times, NOW);
+  assert.deepStrictEqual(counts.map((row) => row.count), [2, 3, 4, 5, 6]);
+  assert.strictEqual(recency.countUnknown(times), 2);
+  assert.deepStrictEqual(recency.countByWindow([], NOW).map((row) => row.count), [0, 0, 0, 0, 0]);
+});
+
+test('recency: window membership includes the edge, a future time counts as just changed, unknown is never inside', () => {
+  assert.ok(recency.isWithin(NOW - 30_000, NOW, 30_000));
+  assert.ok(!recency.isWithin(NOW - 30_001, NOW, 30_000));
+  assert.ok(recency.isWithin(NOW + 5_000, NOW, 30_000), 'clock skew');
+  assert.ok(!recency.isWithin(null, NOW, 86_400_000));
+  assert.ok(!recency.isWithin(0, NOW, 86_400_000));
+  assert.ok(!recency.isWithin(Number.NaN, NOW, 86_400_000));
+  assert.ok(!recency.isWithin('1', NOW, 86_400_000));
+});
+
+test('recency: strength is 1 for a fresh note, falls to the minimum at the window edge, codes for outside and unknown', () => {
+  assert.strictEqual(recency.strengthOf(NOW, NOW, 120_000), 1);
+  assert.ok(Math.abs(recency.strengthOf(NOW - 120_000, NOW, 120_000) - recency.OLDEST_STRENGTH) < 1e-9);
+  const half = recency.strengthOf(NOW - 60_000, NOW, 120_000);
+  assert.ok(half < 1 && half > recency.OLDEST_STRENGTH);
+  assert.strictEqual(recency.strengthOf(NOW - 120_001, NOW, 120_000), recency.OUTSIDE);
+  assert.strictEqual(recency.strengthOf(null, NOW, 120_000), recency.UNKNOWN);
+});
+
+test('recency: a timer is needed only while a window is chosen; fast below 10 minutes', () => {
+  assert.strictEqual(recency.tickIntervalMs(null), null);
+  assert.strictEqual(recency.tickIntervalMs(30_000), 1000);
+  assert.strictEqual(recency.tickIntervalMs(120_000), 1000);
+  assert.ok(recency.tickIntervalMs(600_000) > 1000);
+  assert.strictEqual(recency.windowById('1d').ms, 86_400_000);
+  assert.strictEqual(recency.windowById('nope'), null);
+});
+
+test('recency: ages are written short', () => {
+  const texts = [0, 4_999, 12_000, 150_000, 7_200_000, 3 * 86_400_000, 21 * 86_400_000, 400 * 86_400_000].map(recency.formatAge);
+  assert.deepStrictEqual(texts, ['just now', 'just now', '12 s ago', '2 min ago', '2 h ago', '3 d ago', '3 w ago', '1 y ago']);
+});
+
+test('recency: the memory FileSource has no time, the Node adapter reports one', async () => {
+  const memory = createMemoryFileSource({ 'a.md': '# A\n' });
+  assert.ok(!recency.isKnown((await memory.stat('a.md')).mtime), 'unknown age');
+  const dir = fs.mkdtempSync(path.join(tempDir, 'recency-'));
+  fs.writeFileSync(path.join(dir, 'a.md'), '# A\n');
+  fs.utimesSync(path.join(dir, 'a.md'), new Date(NOW), new Date(NOW));
+  assert.strictEqual((await createNodeFileSource(dir).stat('a.md')).mtime, NOW);
 });
 
 // ---------- ignore files ----------

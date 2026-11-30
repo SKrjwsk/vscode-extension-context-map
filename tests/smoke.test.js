@@ -406,11 +406,13 @@ test('graph: strict CSP with a nonce, local resources only, no network', () => {
   assert.ok(csp.startsWith("default-src 'none'"));
   assert.ok(!/unsafe-inline|unsafe-eval|\*/.test(csp));
   assert.ok(html.includes(`<script nonce="${nonce}" src="vscode-webview-resource:${path.join(extensionDir, 'media/graph.js')}">`));
+  assert.ok(html.includes(`<script nonce="${nonce}" src="vscode-webview-resource:${path.join(extensionDir, 'media/recency.js')}">`));
   assert.ok(html.includes(`href="vscode-webview-resource:${path.join(extensionDir, 'media/graph.css')}"`));
-  assert.strictEqual((html.match(/<script/g) || []).length, 1, 'no inline script');
+  assert.strictEqual((html.match(/<script/g) || []).length, 2, 'only the two files of media/, no inline script');
+  assert.ok(!html.includes('id="panel"'), 'no side panel');
   assert.ok(!/https?:\/\//.test(html), 'nothing is loaded from the network');
   assert.ok(!/\sstyle=|\son[a-z]+=/.test(html), 'no inline style or event handler attributes');
-  assert.ok(fs.existsSync(path.join(extensionDir, 'media/graph.js')) && fs.existsSync(path.join(extensionDir, 'media/graph.css')));
+  assert.ok(fs.existsSync(path.join(extensionDir, 'media/graph.js')) && fs.existsSync(path.join(extensionDir, 'media/graph.css')) && fs.existsSync(path.join(extensionDir, 'media/recency.js')));
 
   const { buildHtml } = require(path.join(extensionDir, 'graph-panel.js'));
   const nonces = [1, 2].map(() => /nonce-([0-9a-f]+)/.exec(buildHtml({ nonce: require('crypto').randomBytes(16).toString('hex'), cspSource: 'x:', scriptUri: 's', styleUri: 'c' }))[1]);
@@ -434,8 +436,9 @@ test('graph: nothing is sent before the webview is ready; then a plain JSON grap
 
   assert.deepStrictEqual(graph.notes.map((n) => n.path), ['bad.md', 'docs/guide.md', 'docs/one.md', 'x/dup.md', 'y/dup.md']);
   for (const note of graph.notes) {
-    assert.deepStrictEqual(Object.keys(note).sort(), ['deadLinks', 'description', 'group', 'inDegree', 'isIndex', 'issues', 'outDegree', 'path', 'title', 'x', 'y']);
+    assert.deepStrictEqual(Object.keys(note).sort(), ['deadLinks', 'description', 'group', 'inDegree', 'isIndex', 'issues', 'modified', 'outDegree', 'path', 'title', 'x', 'y']);
     assert.ok(Number.isFinite(note.x) && Number.isFinite(note.y));
+    assert.ok(Number.isFinite(note.modified) && note.modified > 0, 'real files have a modification time');
     assert.ok(Number.isInteger(note.group) && note.group < graph.groups.length);
   }
   const guide = graph.notes.find((n) => n.path === 'docs/guide.md');
@@ -490,14 +493,20 @@ function runWebview(graph) {
       scrollIntoView() {},
       setAttribute() {},
       removeAttribute() {},
-      addEventListener() {},
+      listeners: {},
+      addEventListener(type, listener) {
+        (element.listeners[type] = element.listeners[type] || []).push(listener);
+      },
     };
     return element;
   };
   const elements = new Map();
   const listeners = [];
+  const intervals = { active: new Map(), started: 0 };
   const sandbox = {
     document: {
+      hidden: false,
+      addEventListener() {},
       getElementById: (id) => (elements.has(id) ? elements.get(id) : elements.set(id, makeElement()).get(id)),
       createElement: makeElement,
       body: makeElement(),
@@ -512,11 +521,39 @@ function runWebview(graph) {
     performance: { now: () => 0 },
     setTimeout,
     clearTimeout,
+    setInterval: (callback, milliseconds) => {
+      const id = ++intervals.started;
+      intervals.active.set(id, { callback, milliseconds });
+      return id;
+    },
+    clearInterval: (id) => intervals.active.delete(id),
   };
   sandbox.window = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(extensionDir, 'media/recency.js'), 'utf8'), sandbox);
   vm.runInNewContext(fs.readFileSync(path.join(extensionDir, 'media/graph.js'), 'utf8'), sandbox);
   listeners.forEach((listener) => listener({ data: { type: 'graph', graph } }));
-  return { banner: sandbox.document.getElementById('banner'), list: sandbox.document.getElementById('noteList') };
+  const byId = (id) => sandbox.document.getElementById(id);
+  return {
+    banner: byId('banner'),
+    list: byId('noteList'),
+    announce: byId('announce'),
+    select: byId('changedWindow'),
+    tiles: byId('tiles'),
+    intervals: intervals.active,
+    choose(id) {
+      byId('changedWindow').value = id;
+      byId('changedWindow').listeners.change.forEach((listener) => listener());
+    },
+  };
+}
+
+// Text of an element and everything below it (the fake DOM keeps children as an array).
+function textOf(node) {
+  return [node.textContent, ...(node.children || []).map(textOf)].filter(Boolean).join(' ');
+}
+
+function findAll(node, predicate) {
+  return [...(predicate(node) ? [node] : []), ...(node.children || []).flatMap((child) => findAll(child, predicate))];
 }
 
 test('draw limit: the host sends all notes at 9999 and the webview draws them; above 10000 only the groups', () => {
@@ -544,6 +581,55 @@ test('draw limit: the host sends all notes at 9999 and the webview draws them; a
   assert.strictEqual(drawnAbove.banner.hidden, false, 'banner above 10000 visible notes');
   assert.ok(drawnAbove.banner.children.some((line) => line.textContent.includes('10001 notes') && line.textContent.includes('10000')));
   assert.strictEqual(drawnAbove.list.children.length, 0, 'only the groups are drawn');
+});
+
+test('recency payload: modified is the file time in epoch ms, null when the file system gave none', () => {
+  const { buildGraphPayload } = require(path.join(extensionDir, 'graph-panel.js'));
+  const { view, layout } = syntheticDrawLimitView(4);
+  const unknownCases = [undefined, null, Number.NaN];
+  const now = Date.now();
+  view.modified = new Map([['g0/n0.md', now - 5_000], ['g1/n1.md', null], ['g0/n2.md', Number.NaN]]);
+  const payload = buildGraphPayload({ folderKey: 'k', folderCount: 1, view, layout });
+  assert.deepStrictEqual(payload.notes.map((n) => n.modified), [now - 5_000, null, null, null]);
+  assert.ok(unknownCases.length === 3);
+  delete view.modified;
+  assert.ok(buildGraphPayload({ folderKey: 'k', folderCount: 1, view, layout }).notes.every((n) => n.modified === null));
+});
+
+test('webview: no side panel; a selected note is announced; double-click and Enter paths stay; recent-changes tile and window select', () => {
+  const { buildGraphPayload } = require(path.join(extensionDir, 'graph-panel.js'));
+  const { view, layout } = syntheticDrawLimitView(5);
+  const now = Date.now();
+  view.modified = new Map([['g0/n0.md', now - 10_000], ['g1/n1.md', now - 90_000], ['g0/n2.md', now - 3_600_000], ['g1/n3.md', now - 40 * 86_400_000]]);
+  const page = runWebview(buildGraphPayload({ folderKey: 'k', folderCount: 1, view, layout }));
+
+  const tiles = findAll(page.tiles, (node) => node.className === 'tile');
+  const titles = tiles.map((tile) => textOf(findAll(tile, (node) => node.className === 'tile-title')[0]));
+  assert.ok(titles.includes('Recent changes') && !titles.includes('Folder health'), titles.join(', '));
+  const recentTile = tiles[titles.indexOf('Recent changes')];
+  const rows = findAll(recentTile, (node) => node.className === 'bar');
+  assert.deepStrictEqual(rows.map((row) => textOf(row)), ['30 seconds 1', '2 minutes 2', '10 minutes 2', '1 day 3', '1 week 3']);
+  assert.ok(rows.every((row) => row.type === 'button'), 'each row is a button');
+  assert.ok(textOf(recentTile).includes('1 note without a modification time'), 'unknown age is stated');
+
+  assert.deepStrictEqual(page.select.children.map((option) => [option.value, option.textContent]), [['', 'Any'], ['30s', '30 seconds'], ['2m', '2 minutes'], ['10m', '10 minutes'], ['1d', '1 day'], ['1w', '1 week']]);
+  assert.strictEqual(page.intervals.size, 0, 'no timer while Any is chosen');
+  page.choose('30s');
+  assert.deepStrictEqual([...page.intervals.values()].map((entry) => entry.milliseconds), [1000]);
+  page.choose('1d');
+  assert.deepStrictEqual([...page.intervals.values()].map((entry) => entry.milliseconds), [30000], 'one timer at a time, slower for long windows');
+  rows[1].listeners.click.forEach((listener) => listener());
+  assert.strictEqual(page.select.value, '2m', 'a tile row chooses its window');
+  const rowAgain = findAll(recentTile, (node) => node.className === 'bar')[1]; // the tile is drawn again after a click
+  rowAgain.listeners.click.forEach((listener) => listener());
+  assert.strictEqual(page.select.value, '', 'the same row again clears it');
+  assert.strictEqual(page.intervals.size, 0, 'the timer stops with Any');
+
+  page.list.listeners.keydown.forEach((listener) => listener({ key: 'Tab', preventDefault() {} }));
+  assert.ok(page.announce.textContent.startsWith('Note 0, g0/n0.md'), page.announce.textContent);
+  assert.ok(page.announce.textContent.includes('in 0, out 0'));
+  page.list.listeners.keydown.forEach((listener) => listener({ key: 'Escape', preventDefault() {} }));
+  assert.strictEqual(page.announce.textContent, 'Selection cleared');
 });
 
 test('graph: messages with a wrong shape are dropped, nothing is opened', () => {
@@ -598,6 +684,18 @@ test('graph: a changed note is sent again after the model changes', async () => 
   fs.unlinkSync(path.join(dirs.alpha, 'docs/graph-new.md'));
   fireWatcher('delete', dirs.alpha, 'docs/graph-new.md');
   await waitFor(() => !lastGraphMessage().graph.notes.some((n) => n.path === 'docs/graph-new.md'), 'note removed from the graph');
+});
+
+test('graph: a watcher update changes the note\'s modified time in the payload', async () => {
+  const modifiedOf = () => lastGraphMessage().graph.notes.find((n) => n.path === 'docs/one.md').modified;
+  const before = modifiedOf();
+  const file = path.join(dirs.alpha, 'docs/one.md');
+  const later = new Date(Math.max(Date.now(), before) + 60_000);
+  fs.appendFileSync(file, '\n');
+  fs.utimesSync(file, later, later);
+  fireWatcher('change', dirs.alpha, 'docs/one.md');
+  await waitFor(() => modifiedOf() !== before, 'new modified time');
+  assert.strictEqual(modifiedOf(), later.getTime());
 });
 
 test('graph: an unchanged model does not resend the graph', async () => {
@@ -732,7 +830,7 @@ test('graph: payload carries tile stats and recorded activity as plain JSON', ()
   const { stats, activity } = lastGraphMessage().graph;
   assert.deepStrictEqual(stats.issuesByRule.map((row) => row.rule), ['deadLink', 'ambiguousWikilink', 'fileWarning', 'requiredFields']);
   assert.deepStrictEqual(Object.keys(stats.linksByType).sort(), ['ambiguous', 'dead', 'mdlink', 'path', 'wikilink']);
-  assert.ok(stats.folderHealth.total >= 1 && stats.folderHealth.folders.every((f) => typeof f.group === 'string' && f.share >= 0 && f.share <= 1));
+  assert.ok(!('folderHealth' in stats), 'no folder health in the payload');
   assert.ok(activity.durations.some((row) => row.kind === 'full' && row.ms >= 0), 'the first scan duration is recorded');
   assert.ok(activity.events.length <= 20);
   assert.ok(activity.events.every((e) => ['created', 'changed', 'deleted'].includes(e.kind) && !path.isAbsolute(e.path)));

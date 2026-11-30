@@ -5,11 +5,16 @@ All notable changes to this project are documented in this file. The format foll
 ## [Unreleased]
 
 ### Added
+- Graph toolbar menu "Changed" (Any, 30 seconds, 2 minutes, 10 minutes, 1 day, 1 week): notes changed within the window are drawn bright with a halo (newer is brighter), the rest and their links are dimmed; colours still show the group. The graph payload carries each note's modification time
+- Tile "Recent changes": live counts of notes changed in each window; every row selects that window
+- Tooltip shows when a note last changed
 - Showing the Context Map view in the activity bar opens the graph in the editor area (setting `contextMap.openGraphOnShow`, default on)
 - `.contextmapignore` files: gitignore-style patterns in any folder of the opened workspace folder exclude folders and notes; an ignored folder is never entered; changing the file rescans the folder
 - Setting `contextMap.useIgnoreFiles` (default on) to switch ignore files off
 
 ### Changed
+- The side panel for the selected note is gone, so the graph uses the full width; the selection is still highlighted with its neighbours and read out to screen readers, the tooltip shows the description, double-click or Enter opens the note
+- The "Folder health" tile is removed
 - The graph draws every note up to 10000 visible notes (was 2000); zoomed out it draws a sample of the links between groups and skips what is off screen
 - Graph look: small glowing dots coloured per group, thin translucent edges, labels only where they fit, cluster centres on an ellipse so groups separate, Fit frames every shown note
 

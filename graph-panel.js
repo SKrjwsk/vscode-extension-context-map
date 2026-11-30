@@ -62,7 +62,7 @@ function buildCsp(nonce, cspSource) {
 }
 
 // The page is generated here, not served as a file, so the nonce is fresh for every panel.
-function buildHtml({ nonce, cspSource, scriptUri, styleUri }) {
+function buildHtml({ nonce, cspSource, scriptUri, recencyUri, styleUri }) {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -79,6 +79,8 @@ function buildHtml({ nonce, cspSource, scriptUri, styleUri }) {
     <input id="search" type="search" placeholder="Search title or path" aria-label="Search notes by title or path" autocomplete="off">
     <span id="matchCount" class="muted" aria-live="polite"></span>
     <div id="edgeFilters" role="group" aria-label="Link types"></div>
+    <label id="changedLabel" for="changedWindow">Changed:</label>
+    <select id="changedWindow"></select>
     <button id="fitButton" type="button">Fit</button>
     <span id="scanStatus" class="muted" role="status"></span>
   </header>
@@ -90,11 +92,12 @@ function buildHtml({ nonce, cspSource, scriptUri, styleUri }) {
       <aside id="legend" aria-label="Groups"></aside>
       <div id="tooltip" role="tooltip" hidden></div>
       <div id="message" hidden></div>
+      <div id="announce" role="status" aria-live="polite"></div>
     </main>
-    <aside id="panel" aria-label="Selected note"></aside>
   </div>
   <section id="tiles" aria-label="Statistics"></section>
 </div>
+<script nonce="${nonce}" src="${recencyUri}"></script>
 <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>
@@ -137,6 +140,12 @@ function buildEdges(graph, indexByPath) {
     edges.push([from, to, type]);
   }
   return edges;
+}
+
+// Modification time in epoch milliseconds, null when the file system did not report one.
+function modifiedOf(view, path) {
+  const modified = view.modified ? view.modified.get(path) : null;
+  return Number.isFinite(modified) ? modified : null;
 }
 
 function buildStats(view) {
@@ -191,6 +200,7 @@ function buildGraphPayload({ folderKey, folderCount, view, layout }) {
         description: truncate(note.description, MAX_DESCRIPTION_LENGTH),
         group: groupIndexById.get(note.group),
         isIndex: note.isIndex,
+        modified: modifiedOf(view, note.path),
         inDegree: graph.inDegree.get(note.path),
         outDegree: graph.outDegree.get(note.path),
         issues: found.rules,
@@ -287,6 +297,7 @@ class GraphPanel {
     panel.webview.html = buildHtml({
       nonce: createNonce(),
       cspSource: panel.webview.cspSource,
+      recencyUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(mediaRoot, 'recency.js')),
       scriptUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(mediaRoot, 'graph.js')),
       styleUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(mediaRoot, 'graph.css')),
     });
