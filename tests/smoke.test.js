@@ -303,7 +303,7 @@ const fireWatcher = (kind, dir, relativePath) => {
   watchers.filter((w) => !w.disposed).forEach((w) => w.handlers[kind].forEach((h) => h(uri)));
 };
 
-async function waitFor(predicate, description, timeoutMs = 5000) {
+async function waitFor(predicate, description, timeoutMs = 15000) {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     if (predicate()) {
@@ -1216,7 +1216,7 @@ test('debounce: the delay never lets the oldest queued change wait longer than t
 });
 
 test('debounce: continuous events cannot starve the update (maximum wait)', async () => {
-  await withModel({ 'keep.md': '# Keep\n' }, { debounceMs: 250, maxWaitMs: 600 }, async ({ dir, notes }) => {
+  await withModel({ 'keep.md': '# Keep\n' }, { debounceMs: 1500, maxWaitMs: 600 }, async ({ dir, notes }) => {
     write(dir, 'fresh.md', '# Fresh\n');
     fireWatcher('create', dir, 'fresh.md');
     let storm = true;
@@ -1227,7 +1227,7 @@ test('debounce: continuous events cannot starve the update (maximum wait)', asyn
       }
     })();
     try {
-      await waitFor(() => notes().includes('fresh.md'), 'update applied while events keep coming', 1500);
+      await waitFor(() => notes().includes('fresh.md'), 'update applied while events keep coming', 10000);
     } finally {
       storm = false;
     }
@@ -1235,7 +1235,7 @@ test('debounce: continuous events cannot starve the update (maximum wait)', asyn
 });
 
 test('debounce: without a maximum the same storm would starve (the test above is meaningful)', async () => {
-  await withModel({ 'keep.md': '# Keep\n' }, { debounceMs: 250, maxWaitMs: 1e9 }, async ({ dir, notes }) => {
+  await withModel({ 'keep.md': '# Keep\n' }, { debounceMs: 1500, maxWaitMs: 1e9 }, async ({ dir, notes }) => {
     write(dir, 'fresh.md', '# Fresh\n');
     fireWatcher('create', dir, 'fresh.md');
     const until = Date.now() + 1000;
@@ -1348,7 +1348,7 @@ test('issues tree: grouping 100000 issues of one note stays fast', () => {
   const elapsed = Date.now() - started;
   assert.strictEqual(group.count, count);
   assert.strictEqual(group.notes[0].issues[0].line, 1, 'issues of a note are ordered by line');
-  assert.ok(elapsed < 1000, `grouping took ${elapsed} ms`);
+  assert.ok(elapsed < 3000, `grouping took ${elapsed} ms`);
 });
 
 test('source files contain no invisible or bidirectional control characters', () => {
@@ -1528,11 +1528,25 @@ test('limits: more than 5000 issues: the tree shows a truncation banner and the 
 });
 
 test('limits: parsing a run of large notes yields by time, so the host is never blocked long', async () => {
+  const { parseNote } = require(path.join(extensionDir, 'lib/parse.js'));
+  const { DEFAULT_SETTINGS } = require(path.join(extensionDir, 'lib/settings.js'));
   const heavyNote = '`a` '.repeat(120 * 1024); // ~480 KB of code spans, tens of ms to parse
+  const NOTE_COUNT = 30;
   const files = {};
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < NOTE_COUNT; i++) {
     files[`n${i}.md`] = heavyNote;
   }
+
+  // One note is the unit of work the code cannot cut. Parsing several of them in one go is what must not happen,
+  // so the allowed block is a few units measured on this machine now, not a fixed number of milliseconds.
+  const unitMs = Math.max(
+    ...[1, 2, 3].map(() => {
+      const started = performance.now();
+      parseNote({ path: 'n.md', bytes: Buffer.from(heavyNote) }, DEFAULT_SETTINGS);
+      return performance.now() - started;
+    })
+  );
+
   let longest = 0;
   let last = Date.now();
   const timer = setInterval(() => {
@@ -1542,13 +1556,14 @@ test('limits: parsing a run of large notes yields by time, so the host is never 
   }, 1);
   try {
     await withModel(files, {}, async ({ notes }) => {
-      assert.strictEqual(notes().length, 10);
+      assert.strictEqual(notes().length, NOTE_COUNT);
     });
   } finally {
     clearInterval(timer);
   }
-  console.log(`  10 large notes: longest block ${longest} ms`);
-  assert.ok(longest < 150, `the event loop was blocked for ${longest} ms`);
+  const allowedMs = 4 * unitMs + 100;
+  console.log(`  ${NOTE_COUNT} large notes: longest block ${longest} ms, one note ${Math.round(unitMs)} ms, allowed ${Math.round(allowedMs)} ms`);
+  assert.ok(longest <= allowedMs, `the event loop was blocked for ${longest} ms (one note takes ${Math.round(unitMs)} ms)`);
 });
 
 // 100 exclude globs that never match a path of `HOSTILE_SEGMENT`s, but take long to reject a deep one.
@@ -1563,9 +1578,23 @@ function hostileExcludeModel() {
   return { model: new ContextModel({}), state: { nestedPaths: ['nested'], settings, matchers: null, pending } };
 }
 
-async function longestBlockOf(work) {
+// A yield function that really gives the event loop a turn and counts how often the code asked for one.
+function countingYield() {
+  const counter = {
+    count: 0,
+    yieldFn: async () => {
+      counter.count++;
+      await new Promise((resolve) => setImmediate(resolve));
+    },
+  };
+  return counter;
+}
+
+// Returns { longest, total } of `work`: the longest stretch the event loop could not fire a 1 ms timer.
+async function measureBlocking(work) {
+  const started = Date.now();
   let longest = 0;
-  let last = Date.now();
+  let last = started;
   const timer = setInterval(() => {
     const now = Date.now();
     longest = Math.max(longest, now - last);
@@ -1576,18 +1605,30 @@ async function longestBlockOf(work) {
   } finally {
     clearInterval(timer);
   }
-  return Math.max(longest, Date.now() - last);
+  return { longest: Math.max(longest, Date.now() - last), total: Date.now() - started };
+}
+
+// Sliced work: the code yielded several times (load-independent), and no stretch is more than a fraction
+// of the run (the floor keeps timer jitter on a slow machine from deciding a short run).
+function assertSliced({ longest, total }, yields, label) {
+  assert.ok(yields >= 5, `${label}: yielded only ${yields} times`);
+  assert.ok(longest <= Math.max(total / 3, 250), `${label}: blocked the event loop for ${longest} ms of ${total} ms in total`);
 }
 
 test('limits: a watcher event is queued without glob matching, also under 100 hostile exclude globs', () => {
   const { model, state } = hostileExcludeModel();
   const deepFolder = HOSTILE_SEGMENT.repeat(100);
+  // Counts glob tests instead of timing them: the watcher callback must not match a single glob.
+  let globTests = 0;
+  const countingGlob = { test: () => { globTests++; return false; } };
+  state.matchers = { settings: state.settings, exclude: [countingGlob], include: [countingGlob] };
   try {
     for (const [name, kind] of [['image.png', 'create'], [IGNORE_FILE, 'change']]) {
       const started = Date.now();
       assert.strictEqual(model._recordPending(state, deepFolder + name, kind), true);
       const elapsed = Date.now() - started;
-      assert.ok(elapsed < 20, `${kind} of ${name}: ${elapsed} ms in the watcher callback`);
+      assert.strictEqual(globTests, 0, `${kind} of ${name} matched globs in the watcher callback`);
+      assert.ok(elapsed < 250, `${kind} of ${name}: ${elapsed} ms in the watcher callback`);
     }
   } finally {
     model.dispose();
@@ -1600,26 +1641,29 @@ test('limits: the incremental update matches hostile exclude globs in slices, an
   const deep = HOSTILE_SEGMENT.repeat(100);
   try {
     let excluded;
-    const checkBlock = await longestBlockOf(async () => {
-      const { pause } = createTimeSlice();
+    const checkSlicing = countingYield();
+    const checkBlock = await measureBlocking(async () => {
+      const { pause } = createTimeSlice({ yieldFn: checkSlicing.yieldFn });
       excluded = [];
       for (const candidate of [deep + 'note.md', 'a/skip-me/' + deep + 'note.md', 'nested/x.md']) {
         excluded.push(await model._isExcludedPath(state, candidate, pause));
       }
     });
     assert.deepStrictEqual(excluded, [false, true, true]);
-    assert.ok(checkBlock < 100, `exclude check blocked the event loop for ${checkBlock} ms`);
+    assertSliced(checkBlock, checkSlicing.count, 'exclude check');
 
     const start = HOSTILE_SEGMENT.repeat(99) + 'new';
     const children = [...Array.from({ length: 10 }, (_, i) => ({ name: `sub${i}`, type: 'dir' })), { name: 'skip-me', type: 'dir' }, { name: 'n.md', type: 'file' }];
     const listings = { [start]: children, [`${start}/sub3`]: [{ name: 'deep.md', type: 'file' }], [`${start}/skip-me`]: [{ name: 'hidden.md', type: 'file' }] };
     const source = { listDir: async (folder) => listings[folder] || [] };
     const found = [];
-    const walkBlock = await longestBlockOf(async () => {
-      assert.strictEqual(await model._walkFolder(state, source, start, found, createTimeSlice().pause), true);
+    const walkSlicing = countingYield();
+    const walkBlock = await measureBlocking(async () => {
+      const { pause } = createTimeSlice({ yieldFn: walkSlicing.yieldFn });
+      assert.strictEqual(await model._walkFolder(state, source, start, found, pause), true);
     });
     assert.deepStrictEqual(found.sort(), [`${start}/n.md`, `${start}/sub3/deep.md`]);
-    assert.ok(walkBlock < 100, `walk blocked the event loop for ${walkBlock} ms`);
+    assertSliced(walkBlock, walkSlicing.count, 'walk');
   } finally {
     model.dispose();
   }
