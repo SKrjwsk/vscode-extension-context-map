@@ -15,8 +15,6 @@ Context Map reads the open folder, resolves every link and shows two things: a g
 
 ![The graph view on a synthetic team handbook: one disc per top-level folder with its linked notes in the core, issues ringed in red, tiles with issues, links and recent changes below](./docs/preview.png)
 
-[Open the live preview](https://skrjwsk.github.io/vscode-extension-context-map/preview.html) (static page, synthetic data, built from the extension's own code by [`docs/make-preview.js`](./docs/make-preview.js)).
-
 ## Install
 
 **1. Install the ready-made file.** Download [`skrjwsk.context-map-0.1.0.vsix`](https://github.com/SKrjwsk/vscode-extension-context-map/raw/master/skrjwsk.context-map-0.1.0.vsix) from this repository and run:
