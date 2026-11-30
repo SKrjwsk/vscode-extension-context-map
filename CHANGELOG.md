@@ -8,6 +8,7 @@ First public release.
 
 ### Added
 - Issues view in the activity bar: rule, note, issue; click opens the note at the line; a badge shows the issue count
+- Issues view commands: Expand All, Copy as Text (all issues, one rule or one path) and Open as Document (an untitled Markdown tab; nothing is written to disk)
 - Problems panel entries for the enabled rules (collection `context-map`)
 - Rules: `deadLink`, `ambiguousWikilink`, `fileWarning`, `requiredFields` (on by default); `missingDescription`, `orphan`, `folderWithoutIndex` (off by default)
 - Links: wikilinks (alias, heading, embed), Markdown links to `.md`/`.markdown` files, paths in backticks that name an existing note; links inside code and HTML comments are ignored
