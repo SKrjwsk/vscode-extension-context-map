@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      # SHAs copied from a sibling repository, not re-verified here: check before the first push
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 TODO pin SHA (verify)
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0 TODO pin SHA (verify)
+        with:
+          node-version: 20
+      - run: bash tests/run-tests.sh
+      - name: Syntax check
+        run: find . -name '*.js' -not -path './node_modules/*' -print0 | xargs -0 -n1 node --check
+      - run: ./build.sh

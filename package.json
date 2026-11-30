@@ -1,0 +1,254 @@
+{
+  "name": "context-map",
+  "displayName": "Context Map",
+  "description": "Shows which Markdown notes of the open folder link to each other and lists what is broken: dead links, ambiguous wikilinks, missing fields. Read-only, local, no dependencies.",
+  "version": "0.1.0",
+  "publisher": "skrjwsk",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SKrjwsk/vscode-extension-context-map.git"
+  },
+  "bugs": {
+    "url": "https://github.com/SKrjwsk/vscode-extension-context-map/issues"
+  },
+  "homepage": "https://github.com/SKrjwsk/vscode-extension-context-map#readme",
+  "categories": [
+    "Linters",
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "markdown",
+    "notes",
+    "links",
+    "wikilinks",
+    "lint",
+    "knowledge base"
+  ],
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onView:contextMap.issues",
+    "onCommand:contextMap.refresh",
+    "onCommand:contextMap.scanFolder",
+    "onCommand:contextMap.openGraph"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "The scan limits (maxFiles, maxFileSizeKb) cannot be raised by an untrusted workspace.",
+      "restrictedConfigurations": [
+        "contextMap.maxFiles",
+        "contextMap.maxFileSizeKb"
+      ]
+    },
+    "virtualWorkspaces": true
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "contextMap",
+          "title": "Context Map",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "contextMap": [
+        {
+          "id": "contextMap.issues",
+          "name": "Issues"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "contextMap.issues",
+        "contents": "Open a folder with Markdown notes to see broken links and missing fields.",
+        "when": "workbenchState == empty"
+      },
+      {
+        "view": "contextMap.issues",
+        "contents": "No Markdown notes found in the open folder.\nCheck the include and exclude settings.\n[Open Settings](command:workbench.action.openSettings?%22contextMap%22)",
+        "when": "workbenchState != empty && contextMap.noNotes"
+      }
+    ],
+    "commands": [
+      {
+        "command": "contextMap.refresh",
+        "title": "Refresh",
+        "category": "Context Map",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "contextMap.openGraph",
+        "title": "Open Graph",
+        "category": "Context Map",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "contextMap.scanFolder",
+        "title": "Scan Folder",
+        "category": "Context Map",
+        "icon": "$(refresh)"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "contextMap.scanFolder",
+          "when": "workspaceFolderCount > 1"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "contextMap.openGraph",
+          "when": "view == contextMap.issues",
+          "group": "navigation@1"
+        },
+        {
+          "command": "contextMap.refresh",
+          "when": "view == contextMap.issues",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "contextMap.scanFolder",
+          "when": "view == contextMap.issues && viewItem == contextMapFolder",
+          "group": "inline"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Context Map",
+      "properties": {
+        "contextMap.include": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["**/*.md", "**/*.markdown"],
+          "scope": "resource",
+          "description": "Globs (relative to the workspace folder) of the files to scan. Only .md and .markdown files are ever notes. Syntax: *, **, ?, {a,b}; a pattern without a slash matches a name at any depth."
+        },
+        "contextMap.exclude": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["node_modules", "vendor", ".git", "dist", "build", "out", ".venv"],
+          "scope": "resource",
+          "description": "Globs of files and folders that are never scanned. Excluded folders are not entered. Only this setting decides what is skipped; .gitignore and files.exclude are not read."
+        },
+        "contextMap.groupDepth": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1,
+          "scope": "resource",
+          "description": "Number of leading folder segments that form a group of notes."
+        },
+        "contextMap.descriptionField": {
+          "type": "string",
+          "default": "description",
+          "scope": "resource",
+          "description": "Frontmatter field that holds the description of a note."
+        },
+        "contextMap.indexFileNames": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["README.md", "index.md"],
+          "scope": "resource",
+          "description": "File names that make a note the index (hub) of its folder."
+        },
+        "contextMap.orphanIgnore": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["CHANGELOG.md"],
+          "scope": "resource",
+          "description": "Globs of notes that the orphan rule skips."
+        },
+        "contextMap.requiredFields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "glob": { "type": "string", "description": "Glob of the notes the entry applies to." },
+              "fields": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Frontmatter fields that must be present and not empty."
+              }
+            },
+            "required": ["glob", "fields"]
+          },
+          "default": [],
+          "scope": "resource",
+          "description": "Frontmatter fields required in notes matching a glob, for example [{ \"glob\": \"docs/decisions/*.md\", \"fields\": [\"status\", \"date\"] }]."
+        },
+        "contextMap.pathLinks": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Count a path to a note written in backticks as a link, when it names an existing note. Never reported as an issue."
+        },
+        "contextMap.maxFiles": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 5000,
+          "scope": "resource",
+          "description": "Maximum number of notes to scan. When reached, the scan stops and rules that need the whole folder are suspended."
+        },
+        "contextMap.maxFileSizeKb": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 512,
+          "scope": "resource",
+          "description": "Notes larger than this are listed but not read; they get a warning."
+        },
+        "contextMap.rules.deadLink": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Report a wikilink or Markdown link whose target does not exist (error)."
+        },
+        "contextMap.rules.ambiguousWikilink": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Report a wikilink that matches several notes (warning)."
+        },
+        "contextMap.rules.fileWarning": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Report notes that could not be read or parsed: not UTF-8, too large, unterminated frontmatter (information)."
+        },
+        "contextMap.rules.missingDescription": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Report notes without a non-empty description field (warning)."
+        },
+        "contextMap.rules.orphan": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Report notes that no other note links to; index notes and contextMap.orphanIgnore are skipped (information)."
+        },
+        "contextMap.rules.folderWithoutIndex": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Report folders that contain notes but no index note. Shown in the Issues view only (information)."
+        },
+        "contextMap.rules.requiredFields": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Report notes that lack a field listed in contextMap.requiredFields (warning)."
+        }
+      }
+    }
+  }
+}

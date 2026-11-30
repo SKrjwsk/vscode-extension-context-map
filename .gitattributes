@@ -1,0 +1,4 @@
+*.vsix binary
+*.png binary
+tests/ export-ignore
+.github/ export-ignore

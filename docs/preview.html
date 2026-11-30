@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Context Map — preview</title>
+<style>
+:root {
+  --bg: #07080c; --panel: #0d0f15; --line: #2a2118; --fg: #d9d6cf; --muted: #7d7a74;
+  --or: #ff8a3d; --am: #ffc857; --red: #ff4d3d; --ok: #7bd88f; --blue: #8fb3c9;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--fg); font: 12px/1.45 ui-monospace, "SF Mono", Menlo, monospace; }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible, input:focus-visible { outline: 1px solid var(--or); outline-offset: 1px; }
+.topbar { display: flex; justify-content: space-between; gap: 12px; padding: 6px 14px; border-bottom: 1px solid var(--line); color: var(--muted); flex-wrap: wrap; }
+.topbar b { color: var(--or); font-weight: 600; }
+.topbar .stat { color: var(--or); }
+.stage { position: relative; height: 62vh; min-height: 480px; border-bottom: 1px solid var(--line); overflow: hidden; }
+canvas#g { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+canvas#g.drag { cursor: grabbing; }
+.legend { position: absolute; top: 12px; left: 12px; background: rgba(13,15,21,.88); border: 1px solid var(--line); padding: 10px 12px; min-width: 210px; }
+.legend button { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: 0; padding: 3px 0; text-align: left; }
+.legend button i { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.legend button span.n { margin-left: auto; color: var(--or); }
+.legend button.off { opacity: .35; }
+.legend .hint { color: var(--muted); margin-top: 8px; font-size: 11px; }
+.search { position: absolute; top: 12px; right: 12px; display: flex; gap: 6px; }
+.search input { background: rgba(13,15,21,.88); border: 1px solid var(--line); color: var(--fg); font: inherit; padding: 5px 8px; width: 200px; }
+.tip { position: absolute; pointer-events: none; background: rgba(7,8,12,.94); border: 1px solid #6b6b72; padding: 7px 10px; max-width: 300px; display: none; z-index: 3; }
+.tip b { display: block; color: #fff; font-size: 13px; margin-bottom: 2px; }
+.tip small { display: block; color: var(--muted); }
+.tip .bad { color: var(--red); }
+.hud { position: absolute; bottom: 8px; right: 12px; color: var(--muted); font-size: 11px; }
+.hudl { position: absolute; bottom: 8px; left: 12px; color: var(--muted); font-size: 11px; }
+.toast { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); background: var(--or); color: #1a0f05; padding: 5px 12px; display: none; z-index: 4; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 8px; padding: 8px; }
+.tile { position: relative; background: var(--panel); border: 1px solid var(--line); min-height: 170px; max-height: 210px; overflow: hidden; display: flex; flex-direction: column; }
+.tile::before, .tile::after { content: ""; position: absolute; width: 8px; height: 8px; border: 1px solid var(--or); }
+.tile::before { top: -1px; left: -1px; border-right: 0; border-bottom: 0; }
+.tile::after { bottom: -1px; right: -1px; border-left: 0; border-top: 0; }
+.th { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+.th b { background: var(--or); color: #1a0f05; padding: 0 5px; margin-right: 8px; font-weight: 600; }
+.th .l { color: var(--fg); letter-spacing: .06em; }
+.tb { padding: 8px 10px; overflow: auto; flex: 1; }
+.bar { display: grid; grid-template-columns: 130px 1fr 42px; gap: 8px; align-items: center; padding: 2px 0; width: 100%; background: none; border: 0; text-align: left; }
+.bar .t { background: #1b1712; height: 9px; }
+.bar .t i { display: block; height: 100%; background: var(--or); }
+.bar.off { opacity: .4; }
+.bar .v { text-align: right; color: var(--or); }
+.mut { color: var(--muted); }
+.red { color: var(--red); }
+.lk { display: block; background: none; border: 0; padding: 1px 0; text-align: left; color: var(--fg); width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lk:hover { color: var(--or); }
+.log div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cells { display: grid; grid-template-columns: repeat(auto-fill, 20px); gap: 3px; }
+.cells button { width: 20px; height: 20px; border: 1px solid #3a2e20; padding: 0; }
+pre { margin: 0; white-space: pre-wrap; color: var(--fg); }
+.foot { padding: 8px 14px 24px; color: var(--muted); max-width: 980px; }
+.foot b { color: var(--fg); }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <span><b>CONTEXT MAP</b> · preview · open folder: <span id="wsname">~/notes-demo</span> · synthetic data</span>
+  <span class="stat" id="topstat"></span>
+</div>
+
+<div class="stage" id="stage">
+  <canvas id="g" aria-label="Note link graph"></canvas>
+  <div class="legend" id="legend"></div>
+  <div class="search"><input id="q" placeholder="search path…" aria-label="Search notes"></div>
+  <div class="tip" id="tip"></div>
+  <div class="toast" id="toast"></div>
+  <div class="hudl" id="hudl"></div>
+  <div class="hud" id="hud"></div>
+</div>
+
+<div class="tiles" id="tiles"></div>
+
+<div class="foot">
+  <b>How to read it.</b> A node is a Markdown note, its colour is the top-level folder, its size is the number of incoming links. A red ring marks an issue from an enabled rule; a red dashed stub with × marks a link to a file that does not exist; a white ring is a change picked up by the watcher. Drag to pan, wheel to zoom, click to select a node and its neighbours, double-click to open the note.<br>
+  <b>Synthetic data.</b> This page is a static preview: the notes, folders and numbers are generated, nothing is read from your disk.
+</div>
+
+<script>
+(function () {
+'use strict';
+
+/* ---------- synthetic data (seeded, deterministic) ---------- */
+function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const rnd = mulberry32(11);
+const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
+const gauss = () => (rnd() + rnd() + rnd() + rnd() - 2) / 2;
+
+const FOLDERS = [
+  { name: 'product',  color: '#ff8a3d', n: 250, missing: 0.20, subs: ['app', 'api', 'web', 'guides', 'tasks', 'meetings'] },
+  { name: 'clients',  color: '#ffc857', n: 130, missing: 0.12, subs: ['project-a', 'project-b', 'project-c', 'context'] },
+  { name: 'platform', color: '#f4efe6', n: 150, missing: 0.08, subs: ['docs', 'tasks', 'logs', 'wiki'] },
+  { name: 'tooling',  color: '#b8b8c4', n: 140, missing: 0.06, subs: ['scripts', 'shell', 'library', 'reference'] },
+  { name: 'personal', color: '#ff6b4d', n: 60,  missing: 0.25, subs: ['notes', 'plan'] },
+  { name: 'family',   color: '#e8b4a0', n: 40,  missing: 0.15, subs: ['recipes', 'travel'] },
+  { name: 'research', color: '#8fb3c9', n: 60,  missing: 0.10, subs: ['sources', 'atlas'] }
+];
+const WORDS = ['import', 'cache', 'queue', 'login', 'billing', 'sso', 'event', 'media', 'feed', 'vod', 'adapter', 'deploy', 'logs', 'token', 'consent', 'plan', 'review', 'spec', 'task', 'decision', 'wiki', 'config', 'rules', 'sandbox', 'hook', 'skill', 'scan', 'graph', 'index', 'report', 'audit', 'notes', 'draft', 'faq', 'setup', 'status'];
+const FOLDER_INDEX_MISSING = 0.22;
+
+const nodes = [];
+const subHubs = [];
+FOLDERS.forEach((f, fi) => {
+  f.hub = nodes.length;
+  nodes.push({ f: fi, path: f.name + '/README.md', hub: 2, desc: true, sub: -1 });
+  f.subIdx = f.subs.map((s, si) => {
+    const idx = nodes.length;
+    const sub = { idx, f: fi, name: s, hasIndex: rnd() > FOLDER_INDEX_MISSING };
+    subHubs.push(sub);
+    nodes.push({ f: fi, path: f.name + '/' + s + '/README.md', hub: 1, desc: true, sub: si, indexMissing: !sub.hasIndex });
+    return idx;
+  });
+  for (let i = 0; i < f.n; i++) {
+    const si = Math.floor(rnd() * f.subs.length);
+    nodes.push({ f: fi, path: f.name + '/' + f.subs[si] + '/' + pick(WORDS) + '-' + pick(WORDS) + '-' + (i + 1) + '.md', hub: 0, desc: rnd() > f.missing, sub: si });
+  }
+});
+
+const EDGE_TYPES = ['wiki', 'md', 'path'];
+const edges = [];
+const byFolder = FOLDERS.map((f, fi) => { const arr = []; nodes.forEach((n, i) => { if (n.f === fi) arr.push(i); }); return arr; });
+const pool = byFolder.map((a) => a.slice());
+const addEdge = (a, b) => {
+  if (a === b) return;
+  const r = rnd();
+  edges.push({ a, b, type: r < 0.55 ? 'wiki' : r < 0.85 ? 'md' : 'path' });
+  pool[nodes[b].f].push(b);
+};
+FOLDERS.forEach((f) => f.subIdx.forEach((s) => addEdge(f.hub, s)));
+nodes.forEach((n, i) => {
+  if (n.hub) return;
+  const f = FOLDERS[n.f];
+  if (rnd() < 0.62) addEdge(f.subIdx[n.sub], i); else addEdge(i, f.subIdx[n.sub]);
+  const extra = Math.floor(rnd() * 3);
+  for (let k = 0; k < extra; k++) {
+    const crossFolder = rnd() < 0.07;
+    const target = pick(pool[crossFolder ? Math.floor(rnd() * FOLDERS.length) : n.f]);
+    addEdge(i, target);
+  }
+});
+
+/* ---------- lint (computed from the graph above) ---------- */
+const RULES = [
+  { id: 'missingDescription',    label: 'missingDescription',    on: true },
+  { id: 'deadLink',              label: 'deadLink',              on: true },
+  { id: 'ambiguousWikilink',     label: 'ambiguousWikilink',     on: true },
+  { id: 'orphan',                label: 'orphan',                on: false },
+  { id: 'folderWithoutIndex', label: 'folderWithoutIndex', on: false }
+];
+const inDeg = new Array(nodes.length).fill(0), outDeg = new Array(nodes.length).fill(0);
+const adj = nodes.map(() => []);
+edges.forEach((e, i) => { inDeg[e.b]++; outDeg[e.a]++; adj[e.a].push({ j: e.b, out: true, type: e.type }); adj[e.b].push({ j: e.a, out: false, type: e.type }); });
+nodes.forEach((n, i) => {
+  n.issues = [];
+  if (!n.desc) n.issues.push('missingDescription');
+  if (!n.hub && rnd() < 0.035) { n.dead = { angle: rnd() * Math.PI * 2 }; n.issues.push('deadLink'); }
+  if (!n.hub && edges.some((e) => e.a === i && e.type === 'wiki') && rnd() < 0.03) n.issues.push('ambiguousWikilink');
+  if (!n.hub && inDeg[i] === 0) n.issues.push('orphan');
+  if (n.indexMissing) n.issues.push('folderWithoutIndex');
+  n.radius = 1.6 + Math.min(7, Math.sqrt(inDeg[i]) * 1.5) + n.hub * 3;
+});
+const ruleOn = (id) => RULES.find((r) => r.id === id).on;
+const activeIssues = (n) => n.issues.filter(ruleOn);
+const countRule = (id) => nodes.filter((n) => n.issues.includes(id)).length;
+
+/* ---------- layout (simple force simulation, runs on load) ---------- */
+const centers = FOLDERS.map((f, i) => {
+  const ang = i / FOLDERS.length * Math.PI * 2 - 0.4;
+  return { x: Math.cos(ang) * 620, y: Math.sin(ang) * 380 };
+});
+const subCenters = nodes.map((n) => {
+  if (n.sub < 0) return centers[n.f];
+  const c = centers[n.f], k = FOLDERS[n.f].subs.length;
+  const a = n.sub / k * Math.PI * 2;
+  return { x: c.x + Math.cos(a) * 130, y: c.y + Math.sin(a) * 100 };
+});
+nodes.forEach((n, i) => { const c = subCenters[i]; n.x = c.x + gauss() * 90; n.y = c.y + gauss() * 90; n.vx = 0; n.vy = 0; });
+let iter = 0, alpha = 1;
+function simStep() {
+  const N = nodes.length;
+  for (let i = 0; i < N; i++) {
+    const a = nodes[i];
+    for (let j = i + 1; j < N; j++) {
+      const b = nodes[j];
+      const dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy;
+      if (d2 > 14000) continue;
+      const f = (700 * (1 + a.hub + b.hub)) / (d2 + 40) * alpha;
+      const d = Math.sqrt(d2) || 1;
+      a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f;
+    }
+  }
+  edges.forEach((e) => {
+    const a = nodes[e.a], b = nodes[e.b];
+    const same = a.f === b.f;
+    const dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) || 1;
+    const rest = same ? 42 : 360, k = same ? 0.014 : 0.0012;
+    const f = (d - rest) * k * alpha;
+    a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f;
+  });
+  nodes.forEach((n, i) => {
+    const c = subCenters[i];
+    n.vx += (c.x - n.x) * 0.006 * alpha; n.vy += (c.y - n.y) * 0.006 * alpha;
+    n.vx *= 0.82; n.vy *= 0.82; n.x += n.vx; n.y += n.vy;
+  });
+  iter++; alpha = Math.max(0.03, 1 - iter / 260);
+}
+
+/* ---------- view state ---------- */
+const canvas = document.getElementById('g');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, dpr = 1, scale = 0.5, tx = 0, ty = 0;
+const view = { folderOff: new Set(), edgeOff: new Set(), selected: -1, hover: -1, query: '' };
+const pulses = [];
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
+
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  const r = canvas.getBoundingClientRect();
+  W = r.width; H = r.height;
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+}
+function fitView() { scale = Math.min(W / 1900, H / 1100); tx = W / 2; ty = H / 2; }
+const toWorld = (mx, my) => ({ x: (mx - tx) / scale, y: (my - ty) / scale });
+
+const visibleNode = (i) => !view.folderOff.has(nodes[i].f);
+const matches = (i) => view.query && nodes[i].path.toLowerCase().includes(view.query);
+const neighborSet = () => {
+  if (view.selected < 0) return null;
+  const s = new Set([view.selected]);
+  adj[view.selected].forEach((x) => s.add(x.j));
+  return s;
+};
+
+function draw() {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = '#07080c'; ctx.fillRect(0, 0, W, H);
+  ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * tx, dpr * ty);
+  const nb = neighborSet();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.lineWidth = 0.7 / scale;
+  edges.forEach((e) => {
+    if (view.edgeOff.has(e.type) || !visibleNode(e.a) || !visibleNode(e.b)) return;
+    const a = nodes[e.a], b = nodes[e.b];
+    const hot = nb && nb.has(e.a) && nb.has(e.b) && (e.a === view.selected || e.b === view.selected);
+    ctx.strokeStyle = hot ? 'rgba(255,220,160,.9)' : FOLDERS[a.f].color + (nb ? '10' : '2a');
+    if (hot) ctx.lineWidth = 1.6 / scale; else ctx.lineWidth = 0.7 / scale;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  });
+  nodes.forEach((n, i) => {
+    if (!visibleNode(i)) return;
+    const dim = (nb && !nb.has(i)) || (view.query && !matches(i));
+    ctx.globalAlpha = dim ? 0.12 : 1;
+    ctx.fillStyle = FOLDERS[n.f].color;
+    ctx.beginPath(); ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2); ctx.fill();
+    if (n.radius > 4) { ctx.globalAlpha = (dim ? 0.05 : 0.18); ctx.beginPath(); ctx.arc(n.x, n.y, n.radius * 2.2, 0, Math.PI * 2); ctx.fill(); }
+  });
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  const showDead = !view.edgeOff.has('dead') && ruleOn('deadLink');
+  nodes.forEach((n, i) => {
+    if (!visibleNode(i)) return;
+    if (n.dead && showDead) {
+      const x2 = n.x + Math.cos(n.dead.angle) * 16, y2 = n.y + Math.sin(n.dead.angle) * 16;
+      ctx.strokeStyle = '#ff4d3d'; ctx.lineWidth = 1 / scale; ctx.setLineDash([2 / scale, 2 / scale]);
+      ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(x2, y2); ctx.stroke(); ctx.setLineDash([]);
+      ctx.beginPath(); ctx.moveTo(x2 - 2.5, y2 - 2.5); ctx.lineTo(x2 + 2.5, y2 + 2.5); ctx.moveTo(x2 + 2.5, y2 - 2.5); ctx.lineTo(x2 - 2.5, y2 + 2.5); ctx.stroke();
+    }
+    const act = activeIssues(n).filter((r) => !(r === 'deadLink' && false));
+    if (act.length) { ctx.strokeStyle = '#ff4d3d'; ctx.lineWidth = 1.2 / scale; ctx.beginPath(); ctx.arc(n.x, n.y, n.radius + 3, 0, Math.PI * 2); ctx.stroke(); }
+    if (i === view.selected || i === view.hover) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.6 / scale; ctx.beginPath(); ctx.arc(n.x, n.y, n.radius + 5, 0, Math.PI * 2); ctx.stroke(); }
+  });
+  const now = performance.now();
+  for (let k = pulses.length - 1; k >= 0; k--) {
+    const p = pulses[k], t = (now - p.t0) / 1400;
+    if (t > 1) { pulses.splice(k, 1); continue; }
+    const n = nodes[p.i];
+    ctx.strokeStyle = 'rgba(255,255,255,' + (1 - t) + ')'; ctx.lineWidth = 1.5 / scale;
+    ctx.beginPath(); ctx.arc(n.x, n.y, n.radius + 4 + t * 26, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.font = '11px ui-monospace, Menlo, monospace';
+  FOLDERS.forEach((f, fi) => {
+    if (view.folderOff.has(fi)) return;
+    const h = nodes[f.hub];
+    drawPill(f.name, h.x * scale + tx, h.y * scale + ty - 18, f.color);
+  });
+  if (scale > 0.9) subHubs.forEach((s) => { if (!view.folderOff.has(s.f)) drawPill(s.name, nodes[s.idx].x * scale + tx, nodes[s.idx].y * scale + ty - 12, '#b8b8c4', true); });
+}
+function drawPill(text, x, y, color, small) {
+  const w = ctx.measureText(text).width + 14, h = small ? 15 : 18;
+  ctx.fillStyle = 'rgba(7,8,12,.82)'; ctx.strokeStyle = color; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.roundRect(x - w / 2, y - h / 2, w, h, h / 2); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#e9e5dc'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, x, y + 0.5);
+}
+
+/* ---------- interaction ---------- */
+function hit(mx, my) {
+  const w = toWorld(mx, my);
+  let best = -1, bd = Infinity;
+  nodes.forEach((n, i) => {
+    if (!visibleNode(i)) return;
+    const d = Math.hypot(n.x - w.x, n.y - w.y);
+    if (d < Math.max(8 / scale, n.radius + 2) && d < bd) { bd = d; best = i; }
+  });
+  return best;
+}
+let drag = null;
+canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY, tx, ty, moved: false }; canvas.classList.add('drag'); });
+canvas.addEventListener('pointermove', (e) => {
+  const r = canvas.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  if (drag) {
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+    tx = drag.tx + dx; ty = drag.ty + dy;
+  } else {
+    view.hover = hit(mx, my);
+    showTip(view.hover, mx, my);
+  }
+});
+canvas.addEventListener('pointerup', (e) => {
+  canvas.classList.remove('drag');
+  if (drag && !drag.moved) { const r = canvas.getBoundingClientRect(); select(hit(e.clientX - r.left, e.clientY - r.top)); }
+  drag = null;
+});
+canvas.addEventListener('pointerleave', () => { view.hover = -1; $('tip').style.display = 'none'; });
+canvas.addEventListener('dblclick', (e) => {
+  const r = canvas.getBoundingClientRect(), i = hit(e.clientX - r.left, e.clientY - r.top);
+  if (i >= 0) toast('→ VS Code would open ' + nodes[i].path);
+});
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const r = canvas.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  const w = toWorld(mx, my), k = Math.exp(-e.deltaY * 0.0015);
+  scale = Math.min(6, Math.max(0.15, scale * k));
+  tx = mx - w.x * scale; ty = my - w.y * scale;
+}, { passive: false });
+$('q').addEventListener('input', (e) => { view.query = e.target.value.trim().toLowerCase(); });
+
+function showTip(i, mx, my) {
+  const tip = $('tip');
+  if (i < 0) { tip.style.display = 'none'; return; }
+  const n = nodes[i];
+  tip.replaceChildren();
+  tip.append(el('b', '', n.path.split('/').pop()), el('small', '', n.path), el('small', '', 'description: ' + (n.desc ? 'yes' : 'missing') + ' · in ' + inDeg[i] + ' · out ' + outDeg[i]));
+  activeIssues(n).forEach((r) => tip.appendChild(el('small', 'bad', '✖ ' + r)));
+  tip.style.display = 'block';
+  tip.style.left = Math.min(mx + 14, W - 310) + 'px'; tip.style.top = Math.min(my + 14, H - 90) + 'px';
+}
+let toastTimer = 0;
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.style.display = 'none'; }, 2200); }
+function select(i) { view.selected = i; renderNote(); }
+
+/* ---------- legend ---------- */
+function renderLegend() {
+  const box = $('legend'); box.replaceChildren();
+  FOLDERS.forEach((f, fi) => {
+    const b = el('button', view.folderOff.has(fi) ? 'off' : '');
+    const dot = el('i'); dot.style.background = f.color;
+    b.append(dot, el('span', '', f.name), el('span', 'n', String(byFolder[fi].length)));
+    b.addEventListener('click', () => { view.folderOff.has(fi) ? view.folderOff.delete(fi) : view.folderOff.add(fi); renderLegend(); });
+    box.appendChild(b);
+  });
+  box.appendChild(el('div', 'hint', 'click a folder to hide it'));
+}
+
+/* ---------- tiles ---------- */
+const tiles = $('tiles');
+function tile(num, title, right) {
+  const t = el('section', 'tile');
+  const h = el('div', 'th'); const l = el('span'); l.append(el('b', '', num), el('span', 'l', title)); h.append(l, el('span', '', right || ''));
+  const body = el('div', 'tb'); t.append(h, body); tiles.appendChild(t); return body;
+}
+const T1 = tile('01', 'ISSUES BY RULE', 'contextMap.rules.*');
+const T2 = tile('02', 'SCAN TIME / CHANGE', 'incremental · ms');
+const T3 = tile('03', 'LINKS BY TYPE', 'edge filter');
+const T4 = tile('04', 'SELECTED NOTE', 'click a node');
+const T5 = tile('05', 'requiredFields', 'user setting');
+const T6 = tile('06', 'WATCHER LOG', 'FileSystemWatcher · live');
+const T7 = tile('07', 'ORPHAN CANDIDATES', 'orphanIgnore: README, index');
+const T8 = tile('08', 'FOLDER HEALTH', 'click = jump to folder');
+
+function barRow(label, value, max, onToggle, off) {
+  const b = el('button', 'bar' + (off ? ' off' : ''));
+  const t = el('span', 't'); const i = el('i'); i.style.width = Math.round(value / Math.max(1, max) * 100) + '%'; t.appendChild(i);
+  b.append(el('span', '', label), t, el('span', 'v', off ? 'off' : String(value)));
+  if (onToggle) b.addEventListener('click', onToggle);
+  return b;
+}
+function renderRulesTile() {
+  T1.replaceChildren();
+  const max = Math.max(...RULES.map((r) => countRule(r.id)));
+  RULES.forEach((r) => {
+    const row = barRow(r.label, countRule(r.id), max, () => { r.on = !r.on; renderRulesTile(); renderOrphans(); }, !r.on);
+    T1.appendChild(row);
+  });
+  T1.appendChild(el('div', 'mut', 'click = toggle a rule (red rings on the graph)'));
+}
+function renderTypesTile() {
+  T3.replaceChildren();
+  const counts = { wiki: 0, md: 0, path: 0 };
+  edges.forEach((e) => counts[e.type]++);
+  const max = Math.max(...Object.values(counts));
+  const names = { wiki: 'wikilink [[…]]', md: 'Markdown link', path: 'path in backticks' };
+  EDGE_TYPES.forEach((t) => T3.appendChild(barRow(names[t], counts[t], max, () => { view.edgeOff.has(t) ? view.edgeOff.delete(t) : view.edgeOff.add(t); renderTypesTile(); }, view.edgeOff.has(t))));
+  const dead = nodes.filter((n) => n.dead).length;
+  T3.appendChild(barRow('dead (red ×)', dead, max, () => { view.edgeOff.has('dead') ? view.edgeOff.delete('dead') : view.edgeOff.add('dead'); renderTypesTile(); }, view.edgeOff.has('dead')));
+}
+function renderNote() {
+  T4.replaceChildren();
+  if (view.selected < 0) { T4.appendChild(el('div', 'mut', 'Select a node on the graph.')); return; }
+  const n = nodes[view.selected];
+  T4.append(el('div', '', n.path), el('div', 'mut', 'description: ' + (n.desc ? 'present' : 'missing') + ' · in ' + inDeg[view.selected] + ' · out ' + outDeg[view.selected]));
+  n.issues.forEach((r) => T4.appendChild(el('div', ruleOn(r) ? 'red' : 'mut', (ruleOn(r) ? '✖ ' : '○ ') + r + (ruleOn(r) ? '' : ' (rule off)'))));
+  adj[view.selected].slice(0, 7).forEach((x) => {
+    const b = el('button', 'lk', (x.out ? '→ ' : '← ') + nodes[x.j].path + '  [' + x.type + ']');
+    b.addEventListener('click', () => select(x.j)); T4.appendChild(b);
+  });
+}
+function renderRequired() {
+  T5.replaceChildren();
+  const todo = nodes.filter((n) => n.path.includes('/guides/') || n.path.includes('/tasks/')).length;
+  T5.append(el('pre', '', '"contextMap.requiredFields": [\n  { "glob": "**/todo/*.md",\n    "fields": ["from"] },\n  { "glob": "**/guides/*.md",\n    "fields": ["owner"] }\n]'),
+    el('div', 'mut', 'Project conventions live in settings, not in the extension.'), el('div', '', 'matching files: ' + todo));
+}
+function renderOrphans() {
+  T7.replaceChildren();
+  if (!ruleOn('orphan')) T7.appendChild(el('div', 'mut', 'The orphan rule is off — turn it on in tile 01.'));
+  nodes.map((n, i) => ({ n, i })).filter((x) => x.n.issues.includes('orphan')).slice(0, 14).forEach((x) => {
+    const b = el('button', 'lk', x.n.path); b.addEventListener('click', () => { select(x.i); focusOn(x.i); }); T7.appendChild(b);
+  });
+}
+function focusOn(i) { const n = nodes[i]; scale = Math.max(scale, 1.4); tx = W / 2 - n.x * scale; ty = H / 2 - n.y * scale; }
+function renderHealth() {
+  T8.replaceChildren();
+  const cells = el('div', 'cells');
+  subHubs.forEach((s) => {
+    const members = nodes.filter((n) => n.f === s.f && n.sub === FOLDERS[s.f].subIdx.indexOf(s.idx));
+    const bad = members.filter((n) => n.issues.some((r) => r === 'missingDescription' || r === 'deadLink' || r === 'ambiguousWikilink')).length;
+    const ratio = bad / Math.max(1, members.length);
+    const b = el('button'); b.style.background = 'rgba(255,138,61,' + (0.12 + Math.min(0.88, ratio * 3.5)) + ')';
+    b.title = FOLDERS[s.f].name + '/' + s.name + ' — ' + Math.round(ratio * 100) + '% with issues';
+    b.addEventListener('click', () => { select(s.idx); focusOn(s.idx); });
+    cells.appendChild(b);
+  });
+  T8.append(cells, el('div', 'mut', 'light = few problems, strong = many (one cell per sub-folder)'));
+}
+
+/* scan chart */
+const chartCv = document.createElement('canvas'); chartCv.style.width = '100%'; chartCv.style.height = '100px'; T2.appendChild(chartCv);
+const T2info = el('div', 'mut', ''); T2.appendChild(T2info);
+const scanMs = Array.from({ length: 60 }, () => 3 + rnd() * 8);
+function drawChart() {
+  const w = chartCv.clientWidth, h = chartCv.clientHeight, r = window.devicePixelRatio || 1;
+  chartCv.width = w * r; chartCv.height = h * r;
+  const c = chartCv.getContext('2d'); c.setTransform(r, 0, 0, r, 0, 0);
+  const max = Math.max(20, ...scanMs);
+  c.strokeStyle = '#2a2118'; c.beginPath(); for (let g = 1; g < 4; g++) { c.moveTo(0, h / 4 * g); c.lineTo(w, h / 4 * g); } c.stroke();
+  c.beginPath(); scanMs.forEach((v, i) => { const x = i / (scanMs.length - 1) * w, y = h - v / max * (h - 6) - 3; i ? c.lineTo(x, y) : c.moveTo(x, y); });
+  c.strokeStyle = '#ff8a3d'; c.lineWidth = 1.5; c.stroke();
+  T2info.textContent = 'full scan: illustrative · last change: ' + scanMs[scanMs.length - 1].toFixed(1) + ' ms';
+}
+
+/* watcher log */
+const logBox = el('div', 'log'); T6.appendChild(logBox);
+function clock() { return new Date().toTimeString().slice(0, 8); }
+function tickWatcher() {
+  const i = Math.floor(rnd() * nodes.length); if (nodes[i].hub) return;
+  pulses.push({ i, t0: performance.now() });
+  const ms = 2 + rnd() * 9; scanMs.push(ms); scanMs.shift();
+  const d = Math.floor(rnd() * 3) - 1;
+  logBox.insertBefore(el('div', '', clock() + '  change ' + nodes[i].path + ' → rescan ' + ms.toFixed(1) + ' ms, links ' + (d >= 0 ? '+' : '') + d), logBox.firstChild);
+  while (logBox.children.length > 40) logBox.removeChild(logBox.lastChild);
+  drawChart();
+}
+
+/* ---------- boot ---------- */
+function updateStats() {
+  $('topstat').textContent = nodes.length + ' NOTES · ' + edges.length + ' LINKS · ' + nodes.reduce((s, n) => s + activeIssues(n).length, 0) + ' ISSUES';
+}
+function frame() {
+  if (iter < 300) { for (let k = 0; k < 6 && iter < 300; k++) simStep(); }
+  draw();
+  $('hud').textContent = 'zoom ' + scale.toFixed(2) + '× · ' + nodes.length + ' nodes · ' + edges.length + ' edges' + (iter < 300 ? ' · laying out…' : '');
+  $('hudl').textContent = view.hover >= 0 ? nodes[view.hover].path : 'drag · wheel = zoom · click = select · double-click = open';
+  requestAnimationFrame(frame);
+}
+window.addEventListener('resize', () => { resize(); drawChart(); });
+resize(); fitView(); renderLegend(); renderRulesTile(); renderTypesTile(); renderNote(); renderRequired(); renderOrphans(); renderHealth(); drawChart(); updateStats();
+RULES.forEach(() => {});
+setInterval(updateStats, 500);
+setInterval(tickWatcher, 1300);
+tickWatcher();
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
