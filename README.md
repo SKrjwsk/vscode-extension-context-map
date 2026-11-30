@@ -17,10 +17,10 @@ Context Map reads the open folder, resolves every link and shows two things: a g
 
 ## Install
 
-**1. Install the ready-made file.** Download [`skrjwsk.context-map-0.1.0.vsix`](https://github.com/SKrjwsk/vscode-extension-context-map/raw/master/skrjwsk.context-map-0.1.0.vsix) from this repository and run:
+**1. Install the ready-made file.** Download [`skrjwsk.context-map-0.1.1.vsix`](https://github.com/SKrjwsk/vscode-extension-context-map/raw/master/skrjwsk.context-map-0.1.1.vsix) from this repository and run:
 
 ```bash
-code --install-extension skrjwsk.context-map-0.1.0.vsix
+code --install-extension skrjwsk.context-map-0.1.1.vsix
 ```
 
 **2. Build it yourself.** You need `node`, `bash` and `zip`; there is nothing to `npm install`:
@@ -29,8 +29,8 @@ code --install-extension skrjwsk.context-map-0.1.0.vsix
 git clone https://github.com/SKrjwsk/vscode-extension-context-map.git
 cd vscode-extension-context-map
 bash tests/run-tests.sh   # runs the unit and smoke tests
-./build.sh                # writes skrjwsk.context-map-0.1.0.vsix to the repository root
-code --install-extension skrjwsk.context-map-0.1.0.vsix
+./build.sh                # writes skrjwsk.context-map-0.1.1.vsix to the repository root
+code --install-extension skrjwsk.context-map-0.1.1.vsix
 ```
 
 Then run **Developer: Reload Window**.

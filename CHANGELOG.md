@@ -8,7 +8,6 @@ All notable changes to this project are documented in this file. The format foll
 - Links to files that exist but are not scanned (excluded or ignored) are no longer dead links; the links tile counts them as "Outside scan (ignored files)"
 
 ### Fixed
-- The Markdown issues document escapes link, HTML and emphasis characters in paths, folder names and messages, so a note name cannot become a clickable link; link targets quoted in messages are cut at 200 characters
 - The modified time in the graph is whole milliseconds on every file system
 
 ## [0.1.0] - 2026-11-30
@@ -17,7 +16,7 @@ First public release.
 
 ### Added
 - Issues view in the activity bar: rule, note, issue; click opens the note at the line; a badge shows the issue count
-- Issues view commands: Expand All, Copy as Text (all issues, one rule or one path) and Open as Document (an untitled Markdown tab; nothing is written to disk)
+- Issues view commands: Expand All, Copy as Text (all issues, one rule or one path) and Open as Document (an untitled Markdown tab; nothing is written to disk; the document escapes Markdown in paths, folder names and messages, so a note name cannot become a clickable link)
 - Problems panel entries for the enabled rules (collection `context-map`)
 - Rules: `deadLink`, `ambiguousWikilink`, `fileWarning`, `requiredFields` (on by default); `missingDescription`, `orphan`, `folderWithoutIndex` (off by default)
 - Links: wikilinks (alias, heading, embed), Markdown links to `.md`/`.markdown` files, paths in backticks that name an existing note; links inside code and HTML comments are ignored
