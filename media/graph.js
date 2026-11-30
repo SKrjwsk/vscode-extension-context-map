@@ -10,7 +10,11 @@
   const MAX_SCALE = 8;
   const CLICK_DISTANCE = 4;
   const SAVE_DELAY_MS = 300;
-  const GROUP_HUES = [205, 35, 140, 285, 55, 170, 330, 95, 250, 20, 120, 190]; // no red: red means "issue"; neighbours in the list differ strongly
+  // Groups come largest first. The six largest get hues that stay apart also for red-green colour blindness
+  // (simulated deuteranopia and protanopia, CIELAB distance at least 16 for the first 11); groups 7-12 get
+  // darker hues in between. Warm and cool alternate. No pure red: red means "issue".
+  const GROUP_HUES = [210, 65, 140, 335, 185, 240, 25, 160, 315, 215, 135, 270];
+  const FIRST_TIER_SIZE = 6;
   const MIN_NODE_RADIUS = 1.5; // on-screen pixels at zoom 1
   const MAX_NODE_RADIUS = 7;
   const NODE_ZOOM_MIN = 0.55; // nodes grow with sqrt(zoom) between these factors, so they never become blobs
@@ -31,6 +35,14 @@
   const MAX_TITLE_CHARACTERS = 36;
   const FIT_MARGIN = 1.12; // share of the view the graph may fill is 1 / FIT_MARGIN
   const FIT_PADDING = 30;
+  const DIMMED_NOTE_ALPHA = 0.14;
+  const FOCUS_FADE_MS = 200; // dimming of the rest when a note is selected or the selection is cleared
+  const VIEW_ANIMATION_MS = 240; // Fit, centring on a note, focusing a folder
+  const SETTLE_ANIMATION_MS = 520; // the first Fit of a folder zooms in from a little further out
+  const SETTLE_START_SCALE = 0.82;
+  const ISSUE_MARK_FULL_ZOOM = 1.2; // issue rings and dead-link stubs reach full size and strength at this zoom
+  const ISSUE_MARK_MIN_ALPHA = 0.4;
+  const CLUSTER_GLOW_ALPHA = { dark: 0.1, light: 0.06 };
   const PULSE_MS = 1400;
   const MAX_PULSES = 10;
   const KNOWN_EVENT_KINDS = new Set(['created', 'changed', 'deleted']);
@@ -66,6 +78,10 @@
     tiles: byId('tiles'),
   };
   const context = dom.canvas.getContext('2d');
+  // Thin status line over the graph (zoom, notes and links shown); the panel says the same to screen readers.
+  dom.hud = element('div', 'hud');
+  dom.hud.setAttribute('aria-hidden', 'true');
+  dom.stage.append(dom.hud);
 
   const state = {
     graph: null,
@@ -101,6 +117,13 @@
     folderKey: null,
     needsFit: false,
     autoFit: false, // the view still shows the last Fit; it is refitted when the stage is resized
+    shownEdgeCount: 0,
+    focus: { from: 0, to: 0, startedAt: 0, set: null, anchor: -1 }, // dimming of the rest around the selection, animated
+    frameFocus: 0, // focus.amount for the frame being drawn
+    viewAnimation: null, // { from, to, startedAt, duration } while the view glides to a target
+    groupExtents: [], // per group: radius in world units that holds most of its notes, for the cluster glow
+    vignette: null, // cached background gradient for the current size
+    hudText: '',
   };
 
   // ---------- text and DOM helpers ----------
@@ -142,11 +165,18 @@
   }
 
   const PALETTE_SHAPE = {
-    dark: { saturation: 78, lightness: 62, additive: true, hotEdge: 'rgba(255, 220, 160, 0.9)' },
-    light: { saturation: 72, lightness: 38, additive: false, hotEdge: 'rgba(180, 83, 9, 0.9)' },
-    highContrastDark: { saturation: 95, lightness: 72, additive: true, hotEdge: 'rgba(255, 230, 180, 1)' },
-    highContrastLight: { saturation: 95, lightness: 24, additive: false, hotEdge: 'rgba(120, 53, 15, 1)' },
+    dark: { saturation: 78, lightness: 62, secondTier: [70, 50], additive: true, glow: CLUSTER_GLOW_ALPHA.dark, vignette: true, hotEdge: 'rgba(255, 220, 160, 0.9)' },
+    light: { saturation: 72, lightness: 38, secondTier: [68, 32], additive: false, glow: CLUSTER_GLOW_ALPHA.light, vignette: false, hotEdge: 'rgba(180, 83, 9, 0.9)' },
+    highContrastDark: { saturation: 95, lightness: 72, secondTier: [90, 64], additive: true, glow: 0, vignette: false, hotEdge: 'rgba(255, 230, 180, 1)' },
+    highContrastLight: { saturation: 95, lightness: 24, secondTier: [90, 20], additive: false, glow: 0, vignette: false, hotEdge: 'rgba(120, 53, 15, 1)' },
   };
+
+  function paletteOf(shape) {
+    const [secondSaturation, secondLightness] = shape.secondTier;
+    return GROUP_HUES.map((hue, index) =>
+      index < FIRST_TIER_SIZE ? `hsl(${hue}, ${shape.saturation}%, ${shape.lightness}%)` : `hsl(${hue}, ${secondSaturation}%, ${secondLightness}%)`
+    );
+  }
 
   function readTheme() {
     const style = getComputedStyle(document.body);
@@ -164,8 +194,11 @@
       fontSize: parseFloat(read('--vscode-font-size', '13')) || 13,
       additive: shape.additive, // glowing blend on dark backgrounds only; on light ones it would wash out
       hotEdge: shape.hotEdge,
-      palette: GROUP_HUES.map((hue) => `hsl(${hue}, ${shape.saturation}%, ${shape.lightness}%)`),
+      glow: shape.glow, // soft light under each cluster; none in high contrast
+      vignette: shape.vignette,
+      palette: paletteOf(shape),
     };
+    state.vignette = null;
   }
 
   function groupColour(groupIndex) {
@@ -223,6 +256,20 @@
       buckets.get(key).edges.push(edgeIndex);
     });
     state.edgeBuckets = [...buckets.values()];
+    state.groupExtents = graph.groups.map((group, groupIndex) => groupExtent(graph, group, groupIndex));
+  }
+
+  // Root mean square distance of a group's notes from its group node: the radius of the cluster glow.
+  function groupExtent(graph, group, groupIndex) {
+    let sum = 0;
+    let count = 0;
+    for (const note of graph.notes) {
+      if (note.group === groupIndex) {
+        sum += (note.x - group.x) ** 2 + (note.y - group.y) ** 2;
+        count++;
+      }
+    }
+    return count > 0 ? Math.sqrt(sum / count) : 0;
   }
 
   function isGroupShown(groupIndex) {
@@ -251,6 +298,20 @@
     }
     recomputeMatches();
     recomputeHighlight();
+    countShownEdges();
+  }
+
+  function countShownEdges() {
+    state.shownEdgeCount = state.graph.edges.filter(([from, to, type]) => state.visible[from] === 1 && state.visible[to] === 1 && isEdgeTypeShown(type)).length;
+  }
+
+  function renderHud() {
+    const count = (value) => value.toLocaleString('en');
+    const text = `zoom ${state.view.scale.toFixed(2)}\u00d7 \u00b7 ${count(state.visibleCount)} notes \u00b7 ${count(state.shownEdgeCount)} links`;
+    if (text !== state.hudText) {
+      state.hudText = text;
+      dom.hud.textContent = text;
+    }
   }
 
   function recomputeMatches() {
@@ -275,11 +336,73 @@
   }
 
   function recomputeHighlight() {
-    if (state.selected < 0) {
-      state.highlight = null;
+    const previous = state.highlight;
+    state.highlight = state.selected < 0 ? null : new Set([state.selected, ...neighboursOf(state.selected).map((entry) => entry.other)]);
+    if ((previous === null) !== (state.highlight === null)) {
+      startFocusFade(state.highlight === null ? 0 : 1);
+    }
+    if (state.highlight !== null) {
+      state.focus.set = state.highlight; // kept while the dimming fades out
+      state.focus.anchor = state.selected;
+    }
+  }
+
+  // ---------- focus fade and view animation ----------
+
+  function easeOutCubic(progress) {
+    return 1 - (1 - progress) ** 3;
+  }
+
+  function startFocusFade(to) {
+    state.focus.from = focusAmount(performance.now());
+    state.focus.to = to;
+    state.focus.startedAt = performance.now();
+  }
+
+  function focusAmount(now) {
+    const { from, to, startedAt } = state.focus;
+    const progress = prefersReducedMotion() ? 1 : Math.min(1, (now - startedAt) / FOCUS_FADE_MS);
+    return from + (to - from) * easeOutCubic(progress);
+  }
+
+  function isFocusSettled(now) {
+    return prefersReducedMotion() || now - state.focus.startedAt >= FOCUS_FADE_MS;
+  }
+
+  // Glides to the target view: the world point in the middle of the screen moves along a straight line
+  // and the zoom changes geometrically, so the motion looks even. Instant when motion is reduced.
+  function animateViewTo(target, duration = VIEW_ANIMATION_MS) {
+    if (prefersReducedMotion() || state.width === 0) {
+      state.view = target;
+      state.viewAnimation = null;
       return;
     }
-    state.highlight = new Set([state.selected, ...neighboursOf(state.selected).map((entry) => entry.other)]);
+    state.viewAnimation = { from: { ...state.view }, to: target, startedAt: performance.now(), duration };
+  }
+
+  function stepViewAnimation(now) {
+    const animation = state.viewAnimation;
+    if (!animation) {
+      return;
+    }
+    const progress = Math.min(1, (now - animation.startedAt) / animation.duration);
+    const eased = easeOutCubic(progress);
+    const centre = (view) => ({ x: (state.width / 2 - view.x) / view.scale, y: (state.height / 2 - view.y) / view.scale });
+    const from = centre(animation.from);
+    const to = centre(animation.to);
+    const scale = animation.from.scale * (animation.to.scale / animation.from.scale) ** eased;
+    const x = from.x + (to.x - from.x) * eased;
+    const y = from.y + (to.y - from.y) * eased;
+    state.view = { scale, x: state.width / 2 - x * scale, y: state.height / 2 - y * scale };
+    if (progress >= 1) {
+      state.view = { ...animation.to };
+      state.viewAnimation = null;
+      scheduleSave();
+    }
+  }
+
+  function stopViewAnimation() {
+    state.viewAnimation = null;
   }
 
   function selectedPath() {
@@ -306,7 +429,7 @@
   function fitIfNeeded() {
     if (state.needsFit && state.width > 0 && state.graph) {
       state.needsFit = false;
-      fitView();
+      fitView(undefined, { settle: true });
     }
   }
 
@@ -410,20 +533,54 @@
     return points;
   }
 
-  function fitView(points = allDrawnPoints()) {
+  // The part of the stage the legend and the status line do not cover: right of the legend on wide stages,
+  // below it on narrow ones.
+  function fitArea() {
+    const area = { left: 0, top: 0, width: state.width, height: state.height - dom.hud.offsetHeight };
+    if (dom.legend.offsetWidth === 0) {
+      return area;
+    }
+    const canvasBox = dom.canvas.getBoundingClientRect();
+    const legendBox = dom.legend.getBoundingClientRect();
+    const right = legendBox.right - canvasBox.left;
+    const bottom = legendBox.bottom - canvasBox.top;
+    if (right < state.width * 0.4) {
+      return { ...area, left: right, width: area.width - right };
+    }
+    if (bottom < state.height * 0.5) {
+      return { ...area, top: bottom, height: area.height - bottom };
+    }
+    return area;
+  }
+
+  // options.animate glides to the result; options.settle starts a little further out (first view of a folder).
+  function fitView(points = allDrawnPoints(), options = {}) {
     if (points.length === 0 || state.width === 0) {
       return;
     }
     const xs = points.map((point) => point.x);
     const ys = points.map((point) => point.y);
+    const area = fitArea();
     const spanX = (Math.max(...xs) - Math.min(...xs)) * FIT_MARGIN + 2 * FIT_PADDING;
     const spanY = (Math.max(...ys) - Math.min(...ys)) * FIT_MARGIN + 2 * FIT_PADDING;
-    const scale = clampScale(Math.min(state.width / spanX, state.height / spanY));
-    state.view = {
+    const scale = clampScale(Math.min(area.width / spanX, area.height / spanY));
+    const target = {
       scale,
-      x: state.width / 2 - ((Math.max(...xs) + Math.min(...xs)) / 2) * scale,
-      y: state.height / 2 - ((Math.max(...ys) + Math.min(...ys)) / 2) * scale,
+      x: area.left + area.width / 2 - ((Math.max(...xs) + Math.min(...xs)) / 2) * scale,
+      y: area.top + area.height / 2 - ((Math.max(...ys) + Math.min(...ys)) / 2) * scale,
     };
+    if (options.settle) {
+      const startScale = scale * SETTLE_START_SCALE;
+      const centreX = (state.width / 2 - target.x) / scale;
+      const centreY = (state.height / 2 - target.y) / scale;
+      state.view = { scale: startScale, x: state.width / 2 - centreX * startScale, y: state.height / 2 - centreY * startScale };
+      animateViewTo(target, SETTLE_ANIMATION_MS);
+    } else if (options.animate) {
+      animateViewTo(target);
+    } else {
+      stopViewAnimation();
+      state.view = target;
+    }
     state.autoFit = true;
     scheduleSave();
   }
@@ -431,9 +588,8 @@
   function centerOn(index) {
     const note = state.graph.notes[index];
     state.autoFit = false;
-    state.view.scale = Math.max(state.view.scale, 1);
-    state.view.x = state.width / 2 - note.x * state.view.scale;
-    state.view.y = state.height / 2 - note.y * state.view.scale;
+    const scale = Math.max(state.view.scale, 1);
+    animateViewTo({ scale, x: state.width / 2 - note.x * scale, y: state.height / 2 - note.y * scale });
     scheduleSave();
   }
 
@@ -461,14 +617,23 @@
 
   function draw() {
     const ratio = state.pixelRatio;
+    const now = performance.now();
+    stepViewAnimation(now);
+    state.frameFocus = focusAmount(now);
+    if (state.highlight === null && isFocusSettled(now)) {
+      state.focus.set = null;
+      state.focus.anchor = -1;
+    }
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     context.fillStyle = state.theme.background;
     context.fillRect(0, 0, state.width, state.height);
+    drawVignette();
     if (!state.graph) {
       return;
     }
     context.setTransform(ratio * state.view.scale, 0, 0, ratio * state.view.scale, ratio * state.view.x, ratio * state.view.y);
     if (!state.tooManyNotes) {
+      drawClusterGlow();
       drawEdges();
       drawHighlightedEdges();
       drawDeadLinkStubs();
@@ -478,13 +643,67 @@
     drawGroupNodes();
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     drawLabels();
+    renderHud();
+    if (state.viewAnimation || !isFocusSettled(now)) {
+      requestDraw();
+    }
+  }
+
+  // Corners a little darker than the middle, so the graph reads as lit from the centre (dark theme only).
+  function drawVignette() {
+    if (!state.theme.vignette) {
+      return;
+    }
+    const size = `${state.width}x${state.height}`;
+    if (!state.vignette || state.vignette.size !== size) {
+      const radius = Math.hypot(state.width, state.height) / 2;
+      const gradient = context.createRadialGradient(state.width / 2, state.height / 2, radius * 0.35, state.width / 2, state.height / 2, radius);
+      gradient.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      gradient.addColorStop(1, 'rgba(0, 0, 0, 0.32)');
+      state.vignette = { size, gradient };
+    }
+    context.fillStyle = state.vignette.gradient;
+    context.fillRect(0, 0, state.width, state.height);
+  }
+
+  // A soft light in the group colour under each cluster; fades with the rest when a note is selected.
+  function drawClusterGlow() {
+    if (!state.theme.glow) {
+      return;
+    }
+    setBlend(true);
+    context.globalAlpha = 1 - 0.7 * Math.max(state.frameFocus, state.matches ? 1 : 0);
+    state.graph.groups.forEach((group, index) => {
+      const radius = state.groupExtents[index] * 1.6;
+      if (!isGroupShown(index) || radius <= 0) {
+        return;
+      }
+      const gradient = context.createRadialGradient(group.x, group.y, 0, group.x, group.y, radius);
+      gradient.addColorStop(0, withAlpha(groupColour(index), state.theme.glow));
+      gradient.addColorStop(1, withAlpha(groupColour(index), 0));
+      context.fillStyle = gradient;
+      context.fillRect(group.x - radius, group.y - radius, 2 * radius, 2 * radius);
+    });
+    context.globalAlpha = 1;
+    setBlend(false);
+  }
+
+  function withAlpha(hslColour, alpha) {
+    return hslColour.replace('hsl(', 'hsla(').replace(')', `, ${alpha})`);
+  }
+
+  // Small when zoomed far out, 1 at ISSUE_MARK_FULL_ZOOM and above: issue marks stay visible without covering the clusters.
+  function issueMarkScale() {
+    return Math.min(1, Math.sqrt(state.view.scale / ISSUE_MARK_FULL_ZOOM));
   }
 
   function dimmedAlpha(index) {
-    if (state.highlight && !state.highlight.has(index)) {
-      return 0.14;
+    const focusSet = state.focus.set;
+    let alpha = 1;
+    if (focusSet && !focusSet.has(index)) {
+      alpha = 1 - state.frameFocus * (1 - DIMMED_NOTE_ALPHA);
     }
-    return state.matches && !state.matches[index] ? 0.12 : 1;
+    return state.matches && !state.matches[index] ? Math.min(alpha, 0.12) : alpha;
   }
 
   function setBlend(additive) {
@@ -532,7 +751,7 @@
   // dense areas glow and sparse ones stay faint.
   function drawEdges() {
     const { notes } = state.graph;
-    const faded = state.highlight !== null || state.matches !== null;
+    const fade = state.matches !== null ? 1 : state.frameFocus;
     setBlend(true);
     context.lineWidth = 0.7 / state.view.scale;
     const bounds = visibleWorldBounds();
@@ -542,7 +761,8 @@
       if (!isEdgeTypeShown(bucket.type) || !isGroupShown(bucket.group)) {
         continue;
       }
-      context.globalAlpha = faded ? FADED_EDGE_ALPHA : bucket.crossGroup ? CROSS_GROUP_EDGE_ALPHA : EDGE_ALPHA;
+      const normalAlpha = bucket.crossGroup ? CROSS_GROUP_EDGE_ALPHA : EDGE_ALPHA;
+      context.globalAlpha = normalAlpha + (FADED_EDGE_ALPHA - normalAlpha) * fade;
       context.strokeStyle = groupColour(bucket.group);
       context.setLineDash(state.graph.edgeTypes[bucket.type] === 'path' ? [3 / state.view.scale, 3 / state.view.scale] : []);
       context.beginPath();
@@ -564,18 +784,29 @@
     setBlend(false);
   }
 
-  // The selected note's own edges in the hot colour.
+  // The selected note's own edges in the hot colour, over a wider faint stroke that makes them glow; they
+  // fade in and out with the dimming. The hovered note's edges are drawn thinner, as a preview.
   function drawHighlightedEdges() {
-    if (state.selected < 0) {
-      return;
+    const anchor = state.focus.anchor;
+    if (anchor >= 0 && isNoteDrawn(anchor) && state.frameFocus > 0) {
+      strokeEdgesOf(anchor, 5, 0.18 * state.frameFocus);
+      strokeEdgesOf(anchor, 1.6, state.frameFocus);
     }
+    if (state.hovered >= 0 && state.hovered !== state.selected && isNoteDrawn(state.hovered)) {
+      strokeEdgesOf(state.hovered, 1.2, 0.7);
+    }
+    context.globalAlpha = 1;
+  }
+
+  function strokeEdgesOf(index, widthInPixels, alpha) {
     const { notes } = state.graph;
-    const selected = notes[state.selected];
+    const origin = notes[index];
+    context.globalAlpha = alpha;
     context.strokeStyle = state.theme.hotEdge;
-    context.lineWidth = 1.6 / state.view.scale;
+    context.lineWidth = widthInPixels / state.view.scale;
     context.beginPath();
-    for (const entry of neighboursOf(state.selected)) {
-      context.moveTo(selected.x, selected.y);
+    for (const entry of neighboursOf(index)) {
+      context.moveTo(origin.x, origin.y);
       context.lineTo(notes[entry.other].x, notes[entry.other].y);
     }
     context.stroke();
@@ -587,37 +818,67 @@
     return Number.isFinite(away) && (note.x !== group.x || note.y !== group.y) ? away : 0;
   }
 
+  // Strokes collected per alpha value, so marks that share a look cost one stroke call instead of one per note.
+  function pathsByAlpha() {
+    const paths = new Map();
+    return {
+      at(alpha) {
+        const rounded = Math.round(alpha * 50) / 50;
+        if (!paths.has(rounded)) {
+          paths.set(rounded, new Path2D());
+        }
+        return paths.get(rounded);
+      },
+      stroke(colour, widthInPixels, dash) {
+        context.strokeStyle = colour;
+        context.lineWidth = widthInPixels / state.view.scale;
+        context.setLineDash(dash || []);
+        for (const [alpha, path] of paths) {
+          context.globalAlpha = alpha;
+          context.stroke(path);
+        }
+        context.setLineDash([]);
+        context.globalAlpha = 1;
+      },
+    };
+  }
+
+  function issueMarkAlpha() {
+    return ISSUE_MARK_MIN_ALPHA + (1 - ISSUE_MARK_MIN_ALPHA) * issueMarkScale();
+  }
+
   // Dashed red stub ending in a cross: the note has a link to a target that does not exist.
   function drawDeadLinkStubs() {
-    const length = 14 / state.view.scale;
-    const cross = 3 / state.view.scale;
-    context.strokeStyle = state.theme.error;
-    context.lineWidth = 1 / state.view.scale;
+    if (!isRuleShown('deadLink')) {
+      return;
+    }
+    const markScale = issueMarkScale();
+    const length = (14 * markScale) / state.view.scale;
+    const cross = (3 * markScale) / state.view.scale;
+    const markAlpha = issueMarkAlpha();
+    const bounds = visibleWorldBounds();
+    const stubs = pathsByAlpha();
+    const crosses = pathsByAlpha();
     state.graph.notes.forEach((note, index) => {
-      if (note.deadLinks === 0 || !isRuleShown('deadLink') || !isNoteDrawn(index)) {
+      if (note.deadLinks === 0 || !isNoteDrawn(index) || !isNoteInBounds(note, bounds)) {
         return;
       }
       const radius = worldRadius(index);
       const angle = stubAngle(note);
-      const startX = note.x + Math.cos(angle) * worldRadius(index);
-      const startY = note.y + Math.sin(angle) * radius;
       const endX = note.x + Math.cos(angle) * (radius + length);
       const endY = note.y + Math.sin(angle) * (radius + length);
-      context.globalAlpha = dimmedAlpha(index);
-      context.setLineDash([2 / state.view.scale, 2 / state.view.scale]);
-      context.beginPath();
-      context.moveTo(startX, startY);
-      context.lineTo(endX, endY);
-      context.stroke();
-      context.setLineDash([]);
-      context.beginPath();
-      context.moveTo(endX - cross, endY - cross);
-      context.lineTo(endX + cross, endY + cross);
-      context.moveTo(endX - cross, endY + cross);
-      context.lineTo(endX + cross, endY - cross);
-      context.stroke();
+      const alpha = dimmedAlpha(index) * markAlpha;
+      const stub = stubs.at(alpha);
+      stub.moveTo(note.x + Math.cos(angle) * radius, note.y + Math.sin(angle) * radius);
+      stub.lineTo(endX, endY);
+      const mark = crosses.at(alpha);
+      mark.moveTo(endX - cross, endY - cross);
+      mark.lineTo(endX + cross, endY + cross);
+      mark.moveTo(endX - cross, endY + cross);
+      mark.lineTo(endX + cross, endY - cross);
     });
-    context.globalAlpha = 1;
+    stubs.stroke(state.theme.error, 1, [2 / state.view.scale, 2 / state.view.scale]);
+    crosses.stroke(state.theme.error, 1);
   }
 
   // Small dots, one colour per group; larger notes get a faint halo. Notes outside the view are skipped.
@@ -648,25 +909,44 @@
       context.fill();
     });
     setBlend(false);
+    drawNoteRings(bounds);
+    drawSelectionRings();
+  }
+
+  // Red ring: the note has an issue; it shrinks and softens when zoomed out. Thin ring: an index note.
+  function drawNoteRings(bounds) {
+    const { notes } = state.graph;
+    const markScale = issueMarkScale();
+    const issueGap = (1.5 + 1.5 * markScale) / state.view.scale;
+    const markAlpha = issueMarkAlpha();
+    const issueRings = pathsByAlpha();
+    const indexRings = pathsByAlpha();
     notes.forEach((note, index) => {
       if (state.visible[index] !== 1 || !isNoteInBounds(note, bounds)) {
         return;
       }
       const radius = worldRadius(index);
-      context.globalAlpha = dimmedAlpha(index);
+      const alpha = dimmedAlpha(index);
       if (note.issues.some(isRuleShown)) {
-        strokeRing(note, radius + 3 / state.view.scale, state.theme.error, 1.2);
+        addRing(issueRings.at(alpha * markAlpha), note, radius + issueGap);
       }
       if (note.isIndex) {
-        strokeRing(note, radius + 1.5 / state.view.scale, state.theme.foreground, 0.8);
+        addRing(indexRings.at(alpha), note, radius + 1.5 / state.view.scale);
       }
     });
-    context.globalAlpha = 1;
-    drawSelectionRings();
+    issueRings.stroke(state.theme.error, 0.6 + 0.6 * markScale);
+    indexRings.stroke(state.theme.foreground, 0.8);
   }
 
+  function addRing(path, note, radius) {
+    path.moveTo(note.x + radius, note.y);
+    path.arc(note.x, note.y, radius, 0, Math.PI * 2);
+  }
+
+  const reducedMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+
   function prefersReducedMotion() {
-    return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    return reducedMotionQuery !== null && reducedMotionQuery.matches;
   }
 
   // A ring that grows and fades around a note the watcher just updated; steady for the same time when motion is reduced.
@@ -696,10 +976,25 @@
     context.stroke();
   }
 
+  // Hover: a muted ring. Selection: a bright ring, and a thin ring in the hot colour around each neighbour.
   function drawSelectionRings() {
     const { notes } = state.graph;
+    const anchor = state.focus.anchor;
+    if (anchor >= 0 && state.focus.set && state.frameFocus > 0) {
+      const neighbours = new Path2D();
+      for (const index of state.focus.set) {
+        if (index !== anchor && isNoteDrawn(index)) {
+          addRing(neighbours, notes[index], worldRadius(index) + 2.5 / state.view.scale);
+        }
+      }
+      context.globalAlpha = 0.85 * state.frameFocus;
+      context.strokeStyle = state.theme.hotEdge;
+      context.lineWidth = 1 / state.view.scale;
+      context.stroke(neighbours);
+      context.globalAlpha = 1;
+    }
     if (state.hovered >= 0 && isNoteDrawn(state.hovered)) {
-      strokeRing(notes[state.hovered], worldRadius(state.hovered) + 5 / state.view.scale, state.theme.muted, 1.2);
+      strokeRing(notes[state.hovered], worldRadius(state.hovered) + 5 / state.view.scale, state.theme.foreground, 1.2);
     }
     if (state.selected >= 0) {
       const ringColour = state.listFocused ? state.theme.focus : state.theme.foreground;
@@ -707,24 +1002,33 @@
     }
   }
 
+  // Group node: a ring and a core in the group colour, with a gap in the background colour between them.
   function drawGroupNodes() {
+    const pixel = 1 / state.view.scale;
     state.graph.groups.forEach((group, index) => {
       if (!isGroupShown(index)) {
         return;
       }
-      const radius = 11 / state.view.scale;
+      const radius = 10 * pixel;
+      context.globalAlpha = 1;
       context.fillStyle = state.theme.background;
+      context.beginPath();
+      context.arc(group.x, group.y, radius + 1.5 * pixel, 0, Math.PI * 2);
+      context.fill();
       context.strokeStyle = groupColour(index);
-      context.lineWidth = 3 / state.view.scale;
+      context.lineWidth = 2 * pixel;
       context.beginPath();
       context.arc(group.x, group.y, radius, 0, Math.PI * 2);
-      context.fill();
       context.stroke();
+      context.fillStyle = groupColour(index);
+      context.beginPath();
+      context.arc(group.x, group.y, 5 * pixel, 0, Math.PI * 2);
+      context.fill();
       if (index === state.hoveredGroup) {
         context.strokeStyle = state.theme.foreground;
-        context.lineWidth = 1 / state.view.scale;
+        context.lineWidth = pixel;
         context.beginPath();
-        context.arc(group.x, group.y, radius + 3 / state.view.scale, 0, Math.PI * 2);
+        context.arc(group.x, group.y, radius + 4 * pixel, 0, Math.PI * 2);
         context.stroke();
       }
     });
@@ -736,28 +1040,38 @@
     context.font = `${state.theme.fontSize}px ${state.theme.font}`;
   }
 
-  function drawPill(text, screenX, screenY, colour) {
+  // A rounded label box; `detail` (optional) follows the text in the muted colour.
+  function drawPill(text, screenX, screenY, colour, detail = '', opacity = 1) {
     labelFont();
-    const width = context.measureText(text).width + 14;
+    const textWidth = context.measureText(text).width;
+    const detailText = detail ? ` ${detail}` : '';
+    const detailWidth = detailText ? context.measureText(detailText).width : 0;
+    const width = textWidth + detailWidth + 14;
     const height = state.theme.fontSize + 7;
+    const left = screenX - width / 2;
     context.fillStyle = state.theme.surface;
-    context.globalAlpha = 0.88;
+    context.globalAlpha = 0.88 * opacity;
     context.strokeStyle = colour;
     context.lineWidth = 1;
     context.beginPath();
     if (context.roundRect) {
-      context.roundRect(screenX - width / 2, screenY, width, height, height / 2);
+      context.roundRect(left, screenY, width, height, height / 2);
     } else {
-      context.rect(screenX - width / 2, screenY, width, height);
+      context.rect(left, screenY, width, height);
     }
     context.fill();
-    context.globalAlpha = 1;
+    context.globalAlpha = opacity;
     context.stroke();
-    context.fillStyle = state.theme.foreground;
     context.textBaseline = 'middle';
-    context.textAlign = 'center';
-    context.fillText(text, screenX, screenY + height / 2 + 0.5);
-    return { left: screenX - width / 2, top: screenY, right: screenX + width / 2, bottom: screenY + height };
+    context.textAlign = 'left';
+    context.fillStyle = state.theme.foreground;
+    context.fillText(text, left + 7, screenY + height / 2 + 0.5);
+    if (detailText) {
+      context.fillStyle = state.theme.muted;
+      context.fillText(detailText, left + 7 + textWidth, screenY + height / 2 + 0.5);
+    }
+    context.globalAlpha = 1;
+    return { left, top: screenY, right: left + width, bottom: screenY + height };
   }
 
   // A title without a box: plain text with an outline in the background colour, so it stays
@@ -813,7 +1127,9 @@
       if (!force && overlapsAny(box, placed)) {
         return false;
       }
+      context.globalAlpha = force ? 1 : Math.max(0.3, dimmedAlpha(index)); // titles outside the selection step back with their notes
       placed.push(force ? drawPill(text, screenX, screenY - 2, groupColour(note.group)) : drawPlainLabel(text, screenX, screenY));
+      context.globalAlpha = 1;
       drawn.add(index);
       return true;
     };
@@ -841,6 +1157,15 @@
     }
   }
 
+  // Group labels of other groups step back while a note is selected.
+  function groupLabelOpacity(groupIndex) {
+    const anchor = state.focus.anchor;
+    if (anchor < 0 || state.graph.notes[anchor].group === groupIndex) {
+      return 1;
+    }
+    return 1 - 0.6 * state.frameFocus;
+  }
+
   function drawLabels() {
     const { groups } = state.graph;
     context.globalAlpha = 1;
@@ -848,7 +1173,9 @@
     const placed = [];
     groups.forEach((group, index) => {
       if (isGroupShown(index)) {
-        placed.push(drawPill(`${displayText(group.label)} (${group.count})`, toScreenX(group.x), toScreenY(group.y) + 16, groupColour(index)));
+        // above the group node: note titles are placed below their notes, so the two rarely meet
+        const top = toScreenY(group.y) - 16 - (state.theme.fontSize + 7);
+        placed.push(drawPill(displayText(group.label), toScreenX(group.x), top, groupColour(index), String(group.count), groupLabelOpacity(index)));
       }
     });
     if (!state.tooManyNotes) {
@@ -936,7 +1263,7 @@
     const keep = state.graph.groups[groupIndex].id;
     state.hiddenGroupIds = new Set(state.graph.groups.map((group) => group.id).filter((id) => id !== keep));
     groupFilterChanged();
-    fitView();
+    fitView(undefined, { animate: true });
   }
 
   function groupFilterChanged() {
@@ -960,6 +1287,7 @@
       return;
     }
     const point = canvasPoint(event);
+    stopViewAnimation();
     Object.assign(pointer, { down: true, moved: false, startX: point.x, startY: point.y, lastX: point.x, lastY: point.y });
     dom.canvas.setPointerCapture(event.pointerId);
     state.pointerFocus = true;
@@ -1037,6 +1365,7 @@
     }
     event.preventDefault();
     const point = canvasPoint(event);
+    stopViewAnimation();
     state.autoFit = false;
     const anchor = toWorld(point.x, point.y);
     state.view.scale = clampScale(state.view.scale * Math.exp(-event.deltaY * 0.0015));
@@ -1206,6 +1535,7 @@
       state.hiddenEdgeTypes.add(type);
     }
     recomputeHighlight();
+    countShownEdges();
     renderEdgeFilters();
     renderPanel();
     renderLinksTile();
@@ -1516,7 +1846,7 @@
       state.hiddenGroupIds.delete(groupId);
       groupFilterChanged();
     }
-    fitView(groupPoints(index));
+    fitView(groupPoints(index), { animate: true });
     requestDraw();
   }
 
@@ -1699,7 +2029,7 @@
     dom.search.addEventListener('keydown', onSearchKeyDown);
     dom.fitButton.addEventListener('click', () => {
       if (state.graph) {
-        fitView();
+        fitView(undefined, { animate: true });
         requestDraw();
       }
     });

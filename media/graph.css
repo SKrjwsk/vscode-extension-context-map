@@ -54,6 +54,13 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--cm-focus); 
 
 #toolbar button[aria-pressed="true"] { background: var(--cm-button-on-bg); color: var(--cm-button-on-fg); }
 #toolbar button[aria-pressed="false"] { opacity: 0.6; }
+#toolbar button, #legend .group, .bar { transition: opacity 150ms ease-out, background-color 150ms ease-out; }
+
+/* High contrast: buttons share the background, so borders carry the state. */
+body.vscode-high-contrast #toolbar button, body.vscode-high-contrast #legend h2 button, body.vscode-high-contrast #panel button.action {
+  border-color: var(--vscode-contrastBorder, var(--cm-border));
+}
+body.vscode-high-contrast #toolbar button[aria-pressed="true"] { border-color: var(--vscode-contrastActiveBorder, var(--cm-focus)); text-decoration: underline; }
 
 #search {
   width: 220px;
@@ -104,6 +111,7 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--cm-focus); 
   overflow: auto;
   padding: 8px 10px;
   background: var(--cm-surface);
+  background: color-mix(in srgb, var(--cm-surface) 86%, transparent);
   border: 1px solid var(--cm-border);
   border-radius: 3px;
 }
@@ -123,9 +131,10 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--cm-focus); 
   padding: 2px 0;
 }
 #legend .group[aria-pressed="false"] { opacity: 0.4; }
+#legend .group:hover .label { text-decoration: underline; }
 #legend .swatch { width: 10px; height: 10px; border-radius: 50%; flex: none; }
 #legend .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#legend .count { color: var(--cm-muted); }
+#legend .count { color: var(--cm-muted); font-variant-numeric: tabular-nums; }
 #legend .key { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--cm-border); color: var(--cm-muted); font-size: 0.9em; }
 
 #tooltip {
@@ -141,6 +150,22 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--cm-focus); 
 #tooltip b, #tooltip small { display: block; overflow-wrap: anywhere; }
 #tooltip small { color: var(--cm-muted); }
 #tooltip .issue { color: var(--cm-error); }
+
+/* Thin status line over the graph: zoom, notes and links shown. */
+.hud {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  z-index: 1;
+  min-height: 1.4em; /* the fit leaves this much room below the graph, also before the first text */
+  pointer-events: none;
+  color: var(--cm-muted);
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 0.85em;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  text-shadow: 0 0 3px var(--cm-bg), 0 0 3px var(--cm-bg);
+}
 
 #message {
   position: absolute;
@@ -191,10 +216,14 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--cm-focus); 
   padding: 8px 10px;
   border-top: 1px solid var(--cm-border);
 }
-.tile { display: flex; flex-direction: column; min-width: 0; max-height: 200px; background: var(--cm-surface); border: 1px solid var(--cm-border); border-radius: 3px; }
-.tile-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; margin: 0; padding: 5px 8px; font-size: 1em; font-weight: 600; border-bottom: 1px solid var(--cm-border); }
-.tile-head .muted { font-weight: normal; font-size: 0.9em; }
-.tile-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 8px; }
+.tile { position: relative; display: flex; flex-direction: column; min-width: 0; max-height: 200px; background: var(--cm-surface); border: 1px solid var(--cm-border); border-radius: 0; }
+/* Corner brackets: top left and bottom right, in the focus colour. */
+.tile::before, .tile::after { content: ""; position: absolute; width: 8px; height: 8px; border: 1px solid var(--cm-focus); pointer-events: none; }
+.tile::before { top: -1px; left: -1px; border-right: 0; border-bottom: 0; }
+.tile::after { bottom: -1px; right: -1px; border-left: 0; border-top: 0; }
+.tile-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 8px; margin: 0; padding: 6px 10px; font-size: 1em; font-weight: 600; border-bottom: 1px solid var(--cm-border); }
+.tile-head .muted { font-weight: normal; font-size: 0.85em; }
+.tile-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 10px 8px; }
 .tile-body p { margin: 2px 0; overflow-wrap: anywhere; }
 .bar { display: grid; grid-template-columns: minmax(0, 1fr) 70px auto; gap: 8px; align-items: center; width: 100%; padding: 2px 0; background: none; border: 0; text-align: left; color: var(--cm-fg); }
 button.bar:hover .bar-label { text-decoration: underline; }
@@ -202,7 +231,7 @@ button.bar:hover .bar-label { text-decoration: underline; }
 .bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bar .track { height: 8px; background: var(--cm-bg); border: 1px solid var(--cm-border); }
 .bar .track i { display: block; height: 100%; background: var(--cm-focus); }
-.bar-value { min-width: 2.5em; text-align: right; color: var(--cm-muted); }
+.bar-value { min-width: 2.5em; text-align: right; color: var(--cm-muted); font-variant-numeric: tabular-nums; }
 .duration-chart { display: block; width: 100%; height: 64px; margin-top: 4px; }
 .event-list { margin: 0; padding: 0; list-style: none; }
 .event { display: flex; gap: 8px; align-items: baseline; padding: 1px 0; white-space: nowrap; }
@@ -213,4 +242,12 @@ button.bar:hover .bar-label { text-decoration: underline; }
   #tiles { max-height: 38%; }
   #workspace { flex-direction: column; }
   #panel { width: auto; max-height: 40%; border-left: 0; border-top: 1px solid var(--cm-border); }
+  /* The legend becomes a compact strip of columns across the top of the graph. */
+  #legend { right: 10px; max-width: none; max-height: 34%; display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); column-gap: 12px; padding: 6px 8px; }
+  #legend h2, #legend .key { grid-column: 1 / -1; }
+  #legend .group { margin: 0; padding: 1px 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #toolbar button, #legend .group, .bar { transition: none; }
 }
