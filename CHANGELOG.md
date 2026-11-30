@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-11-30
+
+### Added
+- Links to files that exist but are not scanned (excluded or ignored) are no longer dead links; the links tile counts them as "Outside scan (ignored files)"
+
+### Fixed
+- The Markdown issues document escapes link, HTML and emphasis characters in paths, folder names and messages, so a note name cannot become a clickable link; link targets quoted in messages are cut at 200 characters
+- The modified time in the graph is whole milliseconds on every file system
+
 ## [0.1.0] - 2026-11-30
 
 First public release.

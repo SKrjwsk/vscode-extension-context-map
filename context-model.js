@@ -125,9 +125,9 @@ function makeRecord(entry, settings) {
   };
 }
 
-// Epoch milliseconds, or null when the file system gave none (a failed stat leaves 0).
+// Whole epoch milliseconds (some file systems report fractions), or null when the file system gave none (a failed stat leaves 0).
 function modificationTimeOf(record) {
-  return Number.isFinite(record.mtime) && record.mtime > 0 ? record.mtime : null;
+  return Number.isFinite(record.mtime) && record.mtime > 0 ? Math.round(record.mtime) : null;
 }
 
 function isUnchanged(record, info, settings) {

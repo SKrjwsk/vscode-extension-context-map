@@ -2,7 +2,7 @@
   "name": "context-map",
   "displayName": "Context Map",
   "description": "Shows which Markdown notes of the open folder link to each other and lists what is broken: dead links, ambiguous wikilinks, missing fields. Read-only, local, no dependencies.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "skrjwsk",
   "license": "MIT",
   "repository": {
