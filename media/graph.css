@@ -226,9 +226,9 @@ button.bar:hover .bar-label { text-decoration: underline; }
 .bar-value { min-width: 2.5em; text-align: right; color: var(--cm-muted); font-variant-numeric: tabular-nums; }
 .duration-chart { display: block; width: 100%; height: 64px; margin-top: 4px; }
 .event-list { margin: 0; padding: 0; list-style: none; }
-.event { display: flex; gap: 8px; align-items: baseline; padding: 1px 0; white-space: nowrap; }
+.event { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; padding: 1px 0; white-space: nowrap; }
 .event-kind { min-width: 4.5em; }
-.event-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.event-path { flex: 1 1 6em; min-width: 6em; overflow: hidden; text-overflow: ellipsis; }
 
 @media (max-width: 760px) {
   #tiles { max-height: 38%; }
