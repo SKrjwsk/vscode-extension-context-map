@@ -1560,4 +1560,132 @@ test('settings: package.json, lib/settings.js and README give the same defaults'
   assert.deepStrictEqual(readmeDefaults, [...DEFAULT_SETTINGS.exclude]);
 });
 
+// ---------- issues text ----------
+
+const { buildIssuesText, groupByRule } = lib('issues-text.js');
+const textFolder = (overrides) => ({ name: 'docs', scanned: true, complete: true, maxFiles: 10000, noteCount: 3, issuesTruncated: false, issues: [], ...overrides });
+const textIssue = (rule, notePath, line, message) => ({ rule, path: notePath, line, message, severity: 'error' });
+
+test('issues text: header, groups in rule order, notes and issues sorted', () => {
+  const folder = textFolder({
+    issues: [
+      textIssue('ambiguousWikilink', 'b.md', 4, 'Wikilink [[x]] matches 2 notes'),
+      textIssue('deadLink', 'z.md', 9, 'Link z'),
+      textIssue('deadLink', 'a/b.md', 12, 'Link ../x.md points to no file'),
+      textIssue('deadLink', 'a/b.md', 3, 'Link first'),
+      textIssue('deadLink', 'a/b.md', 3, 'Link A same line'),
+    ],
+  });
+  const { text, issueCount } = buildIssuesText([folder]);
+  assert.strictEqual(issueCount, 5);
+  assert.strictEqual(
+    text,
+    [
+      '# docs — 3 notes, 5 issues',
+      '',
+      '## Dead links (4)',
+      '- a/b.md:3 — Link A same line',
+      '- a/b.md:3 — Link first',
+      '- a/b.md:12 — Link ../x.md points to no file',
+      '- z.md:9 — Link z',
+      '',
+      '## Ambiguous wikilinks (1)',
+      '- b.md:4 — Wikilink [[x]] matches 2 notes',
+    ].join('\n')
+  );
+  assert.deepStrictEqual(buildIssuesText([{ ...folder, issues: [...folder.issues].reverse() }]), { text, issueCount }, 'input order does not matter');
+});
+
+test('issues text: disabled rules, one rule, unscanned folders, empty tree', () => {
+  const issues = [textIssue('deadLink', 'a.md', 1, 'd'), textIssue('orphan', 'o.md', 1, 'o')];
+  const folder = textFolder({ issues, rules: { deadLink: true, orphan: false } });
+  assert.strictEqual(buildIssuesText([folder]).issueCount, 1);
+  assert.ok(!buildIssuesText([folder]).text.includes('Orphan'));
+  const onlyOrphan = buildIssuesText([textFolder({ issues })], { onlyRule: 'orphan' });
+  assert.strictEqual(onlyOrphan.text, '# docs — 3 notes, 1 issue\n\n## Orphan notes (1)\n- o.md:1 — o');
+
+  assert.deepStrictEqual(buildIssuesText([textFolder({ scanned: false })]), { text: '', issueCount: 0 });
+  assert.deepStrictEqual(buildIssuesText([]), { text: '', issueCount: 0 });
+  assert.strictEqual(buildIssuesText([textFolder({ noteCount: 1 })]).text, '# docs — 1 note, 0 issues\n\nNo issues.');
+});
+
+test('issues text: partial-scan and truncated banners, folder issues, multiline messages, several folders', () => {
+  const folder = textFolder({
+    complete: false,
+    maxFiles: 50,
+    issuesTruncated: true,
+    issues: [textIssue('folderWithoutIndex', '', 1, 'No index note'), textIssue('deadLink', 'a.md', 2, 'two\n  lines')],
+  });
+  const lines = buildIssuesText([folder, textFolder({ name: 'other' })]).text.split('\n');
+  assert.strictEqual(lines[1], '> Limit of 50 notes reached; raise contextMap.maxFiles or narrow contextMap.include/exclude');
+  assert.strictEqual(lines[2], '> Issue list truncated at 5000');
+  assert.ok(lines.includes('- a.md:2 — two lines'));
+  assert.ok(lines.includes('- . — No index note'), 'folder issues have no line');
+  assert.ok(lines.includes('# other — 3 notes, 0 issues'));
+  assert.strictEqual(lines[lines.indexOf('# other — 3 notes, 0 issues') - 1], '');
+});
+
+test('issues text: 5000 issues are built fast', () => {
+  const issues = [];
+  for (let i = 0; i < 5000; i++) {
+    issues.push(textIssue('deadLink', `n/${i % 700}.md`, i % 90, `Link ${i} points to no file`));
+  }
+  const started = Date.now();
+  const { text, issueCount } = buildIssuesText([textFolder({ noteCount: 700, issues })]);
+  const elapsed = Date.now() - started;
+  assert.strictEqual(issueCount, 5000);
+  assert.strictEqual(text.split('\n').length, 1 + 2 + 5000);
+  assert.ok(elapsed < 500, `took ${elapsed} ms`);
+  assert.strictEqual(groupByRule(issues)[0].count, 5000);
+});
+
+test('limits: a requiredFields entry uses 32 fields of at most 64 characters; a message names 5 missing fields', async () => {
+  const longName = 'x'.repeat(65);
+  const fields = Array.from({ length: 40 }, (_, i) => `field${String(i).padStart(2, '0')}`);
+  fields[2] = longName;
+  const reports = [];
+  const settings = normalizeSettings({ requiredFields: [{ glob: '**', fields }] }, (message) => reports.push(message));
+  const kept = settings.requiredFields[0].fields;
+  assert.strictEqual(kept.length, 31);
+  assert.ok(!kept.includes(longName) && !kept.includes('field32'));
+  assert.deepStrictEqual(reports, [
+    'contextMap.requiredFields: an entry lists more than 32 fields; only the first 32 are used',
+    'contextMap.requiredFields: skipped field names longer than 64 characters',
+  ]);
+  const result = await load({ 'a.md': '# A\n' }, { requiredFields: [{ glob: '**', fields }] });
+  assert.deepStrictEqual(
+    issuesOf(result, 'requiredFields').map((found) => found.message),
+    ['Missing required fields: field00, field01, field03, field04, field05 and 26 more']
+  );
+});
+
+test('limits: 25000 required field names over 200 notes keep every message short', async () => {
+  const fields = Array.from({ length: 25000 }, (_, i) => `field_${String(i).padStart(34, '0')}`);
+  const notes = Array.from({ length: 200 }, (_, i) => parse('# N\n', {}, `n${i}.md`));
+  const graph = buildGraph({ rootName: 'workspace', notes, settings: {} });
+  const { issues } = await computeIssues(graph, { requiredFields: [{ glob: '**', fields }] });
+  assert.strictEqual(issues.length, 200);
+  const longest = Math.max(...issues.map((found) => found.message.length));
+  assert.ok(longest < 500, `a message of ${longest} characters`);
+});
+
+test('limits: dead and ambiguous links are stored up to the issue cap and counted exactly', async () => {
+  const linkingNote = (notePath, target) => ({
+    ...parse('# N\n', {}, notePath),
+    links: Array.from({ length: 1000 }, (_, i) => ({ type: 'wikilink', target, line: i + 1 })),
+  });
+  const notes = [parse('# D\n', {}, 'x/dup.md'), parse('# D\n', {}, 'y/dup.md')];
+  for (let i = 0; i < 6; i++) {
+    notes.push(linkingNote(`dead${i}.md`, 'missing'), linkingNote(`ambiguous${i}.md`, 'dup'));
+  }
+  const graph = buildGraph({ rootName: 'workspace', notes, settings: {} });
+  assert.deepStrictEqual([graph.dead.length, graph.deadCount, graph.ambiguous.length, graph.ambiguousCount], [5001, 6000, 5001, 6000]);
+  const counts = stats.linksByType(graph);
+  assert.deepStrictEqual([counts.dead, counts.ambiguous], [6000, 6000]);
+  for (const rules of [{}, { deadLink: false }]) {
+    const { issues, truncated } = await computeIssues(graph, { rules });
+    assert.deepStrictEqual([issues.length, truncated], [5000, true], JSON.stringify(rules));
+  }
+});
+
 runAll();

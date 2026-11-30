@@ -21,6 +21,11 @@ const watchers = [];
 const settingOverrides = new Map();
 const listeners = { configuration: [], folders: [] };
 const panels = [];
+const clipboard = { text: undefined, writes: 0 };
+const openedDocuments = [];
+const shownDocuments = [];
+const revealed = [];
+let revealFailsAfter = Infinity;
 let quickPickAnswer;
 
 class EventEmitter {
@@ -121,6 +126,11 @@ const vscodeStub = {
   FileType: { Unknown: 0, File: 1, Directory: 2, SymbolicLink: 64 },
   workspace: {
     workspaceFolders: [],
+    openTextDocument: async (options) => {
+      const document = { ...options, isUntitled: true };
+      openedDocuments.push(document);
+      return document;
+    },
     onDidChangeWorkspaceFolders: (listener) => subscribe(listeners.folders, listener),
     onDidChangeConfiguration: (listener) => subscribe(listeners.configuration, listener),
     getConfiguration: (section, uri) => ({
@@ -174,6 +184,12 @@ const vscodeStub = {
         visible: false,
         visibilityHandlers,
         onDidChangeVisibility: (handler) => subscribe(visibilityHandlers, handler),
+        reveal: async (element, options) => {
+          if (revealed.length >= revealFailsAfter) {
+            throw new Error('element not found');
+          }
+          revealed.push({ element, options });
+        },
         dispose() {},
       });
     },
@@ -182,6 +198,10 @@ const vscodeStub = {
       return quickPickAnswer;
     },
     showInformationMessage: (message) => calls.info.push(message),
+    showTextDocument: async (document, options) => {
+      shownDocuments.push({ document, options });
+      return {};
+    },
     createWebviewPanel: (viewType, title, column, options) => {
       const panel = { viewType, title, column, options, visible: true, disposed: false, revealed: 0, posted: [], received: [], disposeHandlers: [] };
       panel.webview = {
@@ -216,6 +236,14 @@ const vscodeStub = {
         set: (uri, diagnostics) => entries.set(uri.toString(), diagnostics),
         dispose() {},
       });
+    },
+  },
+  env: {
+    clipboard: {
+      writeText: async (text) => {
+        clipboard.writes++;
+        clipboard.text = text;
+      },
     },
   },
   commands: {
@@ -366,7 +394,16 @@ test('changing exclude triggers a full scan', async () => {
 });
 
 test('commands: refresh rescans, scanFolder with one folder needs no picker', async () => {
-  assert.deepStrictEqual([...registeredCommands.keys()].sort(), ['contextMap.openGraph', 'contextMap.refresh', 'contextMap.scanFolder']);
+  assert.deepStrictEqual([...registeredCommands.keys()].sort(), [
+    'contextMap.copyGroup',
+    'contextMap.copyIssues',
+    'contextMap.copyPath',
+    'contextMap.expandAll',
+    'contextMap.openGraph',
+    'contextMap.openIssuesDocument',
+    'contextMap.refresh',
+    'contextMap.scanFolder',
+  ]);
   let listedBefore = calls.readDirectory.length;
   await vscodeStub.commands.executeCommand('contextMap.refresh');
   await waitFor(() => calls.readDirectory.length > listedBefore && settled(), 'refresh rescan');
@@ -375,6 +412,116 @@ test('commands: refresh rescans, scanFolder with one folder needs no picker', as
   await vscodeStub.commands.executeCommand('contextMap.scanFolder');
   await waitFor(() => calls.readDirectory.length > listedBefore && settled(), 'scanFolder rescan');
   assert.strictEqual(calls.quickPick, 0);
+});
+
+// ---------- expand all, copy, open as document ----------
+
+const treeFiles = (dir) => fs.readdirSync(dir, { recursive: true }).sort();
+
+test('copy issues: one folder, the expected text on the clipboard, nothing written to disk', async () => {
+  const filesBefore = treeFiles(tmp);
+  calls.info.length = 0;
+  await vscodeStub.commands.executeCommand('contextMap.copyIssues');
+  const lines = clipboard.text.split('\n');
+  assert.strictEqual(lines[0], '# alpha — 5 notes, 4 issues');
+  assert.ok(lines.includes('## Dead links (2)'));
+  assert.ok(lines.some((line) => line.startsWith('- docs/guide.md:2 — ') && line.includes('missing-note')));
+  assert.ok(lines.indexOf('## Dead links (2)') < lines.indexOf('## Ambiguous wikilinks (1)'));
+  assert.ok(lines.indexOf('## Ambiguous wikilinks (1)') < lines.indexOf('## File warnings (1)'));
+  assert.deepStrictEqual(calls.info, ['Copied 4 issues']);
+  assert.deepStrictEqual(treeFiles(tmp), filesBefore, 'the extension wrote no file');
+});
+
+test('copy issues: only enabled rules are listed', async () => {
+  setSetting(dirs.alpha, 'rules.fileWarning', false);
+  fireConfiguration();
+  await waitFor(() => settled() && !rootLabels().some((l) => l.startsWith('File warnings')), 'file warnings off');
+  await vscodeStub.commands.executeCommand('contextMap.copyIssues');
+  assert.ok(!clipboard.text.includes('File warnings'));
+  assert.ok(clipboard.text.startsWith('# alpha — 5 notes, 3 issues'));
+  clearSetting(dirs.alpha, 'rules.fileWarning');
+  fireConfiguration();
+  await waitFor(() => settled() && rootLabels().some((l) => l.startsWith('File warnings')), 'file warnings back');
+});
+
+test('copy group: one rule of one folder; copy path: the note path', async () => {
+  const deadRule = children()[0];
+  calls.info.length = 0;
+  await vscodeStub.commands.executeCommand('contextMap.copyGroup', deadRule);
+  assert.ok(clipboard.text.startsWith('# alpha — 5 notes, 2 issues\n'));
+  assert.ok(clipboard.text.includes('## Dead links (2)'));
+  assert.ok(!clipboard.text.includes('## Ambiguous'));
+  assert.deepStrictEqual(calls.info, ['Copied 2 issues']);
+
+  await vscodeStub.commands.executeCommand('contextMap.copyPath', children(deadRule)[0]);
+  assert.strictEqual(clipboard.text, 'docs/guide.md');
+});
+
+test('open issues as document: untitled markdown with the same text as the copy', async () => {
+  const filesBefore = treeFiles(tmp);
+  await vscodeStub.commands.executeCommand('contextMap.copyIssues');
+  const copied = clipboard.text;
+  const opened = openedDocuments.length;
+  await vscodeStub.commands.executeCommand('contextMap.openIssuesDocument');
+  assert.strictEqual(openedDocuments.length, opened + 1);
+  const document = openedDocuments[openedDocuments.length - 1];
+  assert.strictEqual(document.language, 'markdown');
+  assert.strictEqual(document.content, copied);
+  assert.strictEqual(shownDocuments[shownDocuments.length - 1].document, document);
+  assert.deepStrictEqual(treeFiles(tmp), filesBefore, 'the extension wrote no file');
+});
+
+test('expand all: reveals every rule group, then every note, parents resolve', async () => {
+  const view = views['contextMap.issues'];
+  revealed.length = 0;
+  await vscodeStub.commands.executeCommand('contextMap.expandAll');
+  const kinds = revealed.map((r) => r.element.kind);
+  assert.deepStrictEqual(kinds, ['rule', 'rule', 'rule', 'note', 'note', 'note'], 'rules first, then the notes in tree order');
+  assert.ok(revealed.every((r) => r.options.expand === true && r.options.select === false && r.options.focus === false));
+  const note = revealed[3].element;
+  assert.strictEqual(provider().getParent(note).kind, 'rule');
+  assert.strictEqual(provider().getParent(provider().getParent(note)), undefined, 'single folder: rules are top level');
+  assert.strictEqual(provider().getParent(children(note)[0]), note);
+  assert.strictEqual(children()[0], children()[0], 'elements are cached');
+  assert.ok(view.options.showCollapseAll);
+});
+
+test('expand all: stops at the note cap and says so; a failing reveal stops quietly', async () => {
+  const { MAX_EXPANDED_NOTES } = require(path.join(extensionDir, 'lib/limits.js'));
+  const folder = { key: 'k', name: 'big', uri: Uri.file(tmp), scanned: true, complete: true, noteCount: 3000, issuesTruncated: false, maxFiles: 10000, rules: {}, issues: [] };
+  for (let i = 0; i < 3000; i++) {
+    folder.issues.push({ rule: 'deadLink', path: `n/${String(i).padStart(4, '0')}.md`, line: 1, message: 'x', severity: 'error' });
+  }
+  const { IssuesTree } = require(path.join(extensionDir, 'issues-tree.js'));
+  const fakeModel = { onDidChange: () => ({ dispose() {} }), folders: () => [folder], issueCount: () => 3000 };
+  const tree = new IssuesTree(fakeModel);
+  revealed.length = 0;
+  const result = await tree.expandAll(views['contextMap.issues']);
+  assert.deepStrictEqual(result, { expandedNotes: MAX_EXPANDED_NOTES, totalNotes: 3000 });
+  assert.strictEqual(revealed.length, 1 + MAX_EXPANDED_NOTES);
+  assert.strictEqual(revealed[1].element.note.path, 'n/0000.md');
+
+  revealed.length = 0;
+  revealFailsAfter = 3;
+  const partial = await tree.expandAll(views['contextMap.issues']);
+  revealFailsAfter = Infinity;
+  assert.strictEqual(partial.expandedNotes, 2);
+  tree.dispose();
+});
+
+test('expand all: the command reports the cap in an information message', async () => {
+  const { MAX_EXPANDED_NOTES } = require(path.join(extensionDir, 'lib/limits.js'));
+  const tree = context.subscriptions.find((s) => s.expandAll);
+  const original = tree.expandAll;
+  tree.expandAll = async () => ({ expandedNotes: MAX_EXPANDED_NOTES, totalNotes: MAX_EXPANDED_NOTES + 1 });
+  calls.info.length = 0;
+  await vscodeStub.commands.executeCommand('contextMap.expandAll');
+  tree.expandAll = original;
+  assert.strictEqual(calls.info.length, 1);
+  assert.ok(calls.info[0].includes(`expanded ${MAX_EXPANDED_NOTES} of ${MAX_EXPANDED_NOTES + 1}`) && calls.info[0].includes('limit'));
+  calls.info.length = 0;
+  await vscodeStub.commands.executeCommand('contextMap.expandAll');
+  assert.deepStrictEqual(calls.info, [], 'no message when everything was expanded');
 });
 
 // ---------- graph panel ----------
@@ -1157,6 +1304,25 @@ test('multi-root: folder -> rule -> note -> issue; scanFolder asks which folder'
   assert.ok(calls.readDirectory.every((p) => p.startsWith(dirs.beta)), 'only the picked folder was listed');
 });
 
+test('multi-root: copy all folders with one heading each; a folder row copies only that folder', async () => {
+  await vscodeStub.commands.executeCommand('contextMap.copyIssues');
+  const headings = clipboard.text.split('\n').filter((line) => line.startsWith('# '));
+  assert.deepStrictEqual(headings, ['# alpha — 5 notes, 4 issues', '# beta — 1 note, 1 issue']);
+  assert.ok(clipboard.text.includes('\n\n# beta'), 'folders are separated by a blank line');
+
+  const betaFolder = children()[1];
+  await vscodeStub.commands.executeCommand('contextMap.copyIssues', betaFolder);
+  assert.ok(!clipboard.text.includes('# alpha'));
+  await vscodeStub.commands.executeCommand('contextMap.copyGroup', children(betaFolder)[0]);
+  assert.strictEqual(clipboard.text.split('\n')[0], '# beta — 1 note, 1 issue');
+
+  revealed.length = 0;
+  await vscodeStub.commands.executeCommand('contextMap.expandAll');
+  const rule = revealed.find((r) => r.element.kind === 'rule').element;
+  assert.strictEqual(provider().getParent(rule).kind, 'folder');
+  assert.strictEqual(provider().getParent(provider().getParent(rule)), undefined);
+});
+
 test('multi-root: a folder nested in another is left out of the outer scan', async () => {
   setFolders([dirs.alpha, path.join(dirs.alpha, 'docs')]);
   await waitFor(() => settled() && labelOf(children(children()[1])[0]) === 'Dead links (3)', 'nested folder scanned on its own');
@@ -1224,11 +1390,24 @@ test('manifest: commands, views, settings and activation are consistent with the
     'onCommand:contextMap.refresh',
     'onCommand:contextMap.scanFolder',
     'onCommand:contextMap.openGraph',
+    'onCommand:contextMap.expandAll',
+    'onCommand:contextMap.copyIssues',
+    'onCommand:contextMap.openIssuesDocument',
   ]);
   assert.ok(!manifest.dependencies && !manifest.devDependencies);
 
   const menuCommands = Object.values(contributes.menus).flat().map((m) => m.command);
   assert.ok(menuCommands.every((id) => commandIds.includes(id)));
+  // commands that need a tree row as argument never show in the palette; the others do
+  const hiddenInPalette = contributes.menus.commandPalette.filter((m) => m.when === 'false').map((m) => m.command).sort();
+  assert.deepStrictEqual(hiddenInPalette, ['contextMap.copyGroup', 'contextMap.copyPath']);
+  const titleCommands = contributes.menus['view/title'].map((m) => m.command);
+  for (const id of ['contextMap.expandAll', 'contextMap.copyIssues', 'contextMap.openIssuesDocument']) {
+    assert.ok(titleCommands.includes(id), id);
+  }
+  const itemCommands = contributes.menus['view/item/context'].map((m) => m.command);
+  assert.ok(itemCommands.includes('contextMap.copyGroup') && itemCommands.includes('contextMap.copyPath'));
+  assert.ok(commandIds.every((id) => contributes.commands.find((c) => c.command === id).category === 'Context Map'));
   const welcomeContexts = contributes.viewsWelcome.map((w) => w.when).join(' ');
   assert.ok(welcomeContexts.includes('contextMap.noNotes'));
 });
@@ -1370,6 +1549,80 @@ test('limits: parsing a run of large notes yields by time, so the host is never 
   }
   console.log(`  10 large notes: longest block ${longest} ms`);
   assert.ok(longest < 150, `the event loop was blocked for ${longest} ms`);
+});
+
+// 100 exclude globs that never match a path of `HOSTILE_SEGMENT`s, but take long to reject a deep one.
+const HOSTILE_SEGMENT = 'aaaaaaaaa/';
+const HOSTILE_EXCLUDE = '**' + HOSTILE_SEGMENT.repeat(24) + 'b';
+
+function hostileExcludeModel() {
+  const { ContextModel } = require(path.join(extensionDir, 'context-model.js'));
+  const { normalizeSettings } = require(path.join(extensionDir, 'lib/settings.js'));
+  const settings = normalizeSettings({ exclude: [...Array(99).fill(HOSTILE_EXCLUDE), 'skip-me'] });
+  const pending = { files: new Set(), removed: new Set(), added: new Set(), ignoreFiles: new Set() };
+  return { model: new ContextModel({}), state: { nestedPaths: ['nested'], settings, matchers: null, pending } };
+}
+
+async function longestBlockOf(work) {
+  let longest = 0;
+  let last = Date.now();
+  const timer = setInterval(() => {
+    const now = Date.now();
+    longest = Math.max(longest, now - last);
+    last = now;
+  }, 1);
+  try {
+    await work();
+  } finally {
+    clearInterval(timer);
+  }
+  return Math.max(longest, Date.now() - last);
+}
+
+test('limits: a watcher event is queued without glob matching, also under 100 hostile exclude globs', () => {
+  const { model, state } = hostileExcludeModel();
+  const deepFolder = HOSTILE_SEGMENT.repeat(100);
+  try {
+    for (const [name, kind] of [['image.png', 'create'], [IGNORE_FILE, 'change']]) {
+      const started = Date.now();
+      assert.strictEqual(model._recordPending(state, deepFolder + name, kind), true);
+      const elapsed = Date.now() - started;
+      assert.ok(elapsed < 20, `${kind} of ${name}: ${elapsed} ms in the watcher callback`);
+    }
+  } finally {
+    model.dispose();
+  }
+});
+
+test('limits: the incremental update matches hostile exclude globs in slices, and the walk only the new entry', async () => {
+  const { createTimeSlice } = require(path.join(extensionDir, 'lib/time-slice.js'));
+  const { model, state } = hostileExcludeModel();
+  const deep = HOSTILE_SEGMENT.repeat(100);
+  try {
+    let excluded;
+    const checkBlock = await longestBlockOf(async () => {
+      const { pause } = createTimeSlice();
+      excluded = [];
+      for (const candidate of [deep + 'note.md', 'a/skip-me/' + deep + 'note.md', 'nested/x.md']) {
+        excluded.push(await model._isExcludedPath(state, candidate, pause));
+      }
+    });
+    assert.deepStrictEqual(excluded, [false, true, true]);
+    assert.ok(checkBlock < 100, `exclude check blocked the event loop for ${checkBlock} ms`);
+
+    const start = HOSTILE_SEGMENT.repeat(99) + 'new';
+    const children = [...Array.from({ length: 10 }, (_, i) => ({ name: `sub${i}`, type: 'dir' })), { name: 'skip-me', type: 'dir' }, { name: 'n.md', type: 'file' }];
+    const listings = { [start]: children, [`${start}/sub3`]: [{ name: 'deep.md', type: 'file' }], [`${start}/skip-me`]: [{ name: 'hidden.md', type: 'file' }] };
+    const source = { listDir: async (folder) => listings[folder] || [] };
+    const found = [];
+    const walkBlock = await longestBlockOf(async () => {
+      assert.strictEqual(await model._walkFolder(state, source, start, found, createTimeSlice().pause), true);
+    });
+    assert.deepStrictEqual(found.sort(), [`${start}/n.md`, `${start}/sub3/deep.md`]);
+    assert.ok(walkBlock < 100, `walk blocked the event loop for ${walkBlock} ms`);
+  } finally {
+    model.dispose();
+  }
 });
 
 test('dispose stops the watchers and closes the graph panel', () => {

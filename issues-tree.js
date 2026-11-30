@@ -1,19 +1,9 @@
 'use strict';
 // Issues view: [folder ->] rule (count) -> note -> issue. Clicking an issue opens the note at its line.
 const vscode = require('vscode');
-const { RULE_NAMES } = require('./lib/settings');
-const { MAX_ISSUES_PER_FOLDER } = require('./lib/limits');
+const { RULE_LABELS, TRUNCATED_ISSUES_TEXT, partialScanText, plural, groupByRule } = require('./lib/issues-text');
+const { MAX_ISSUES_PER_FOLDER, MAX_EXPANDED_NOTES } = require('./lib/limits');
 const { uriForPath } = require('./vscode-file-source');
-
-const RULE_LABELS = {
-  deadLink: 'Dead links',
-  ambiguousWikilink: 'Ambiguous wikilinks',
-  fileWarning: 'File warnings',
-  missingDescription: 'Missing descriptions',
-  orphan: 'Orphan notes',
-  folderWithoutIndex: 'Folders without index note',
-  requiredFields: 'Missing required fields',
-};
 
 const SEVERITY_ICONS = {
   error: ['error', 'problemsErrorIcon.foreground'],
@@ -21,38 +11,7 @@ const SEVERITY_ICONS = {
   information: ['info', 'problemsInfoIcon.foreground'],
 };
 
-function partialScanText(maxFiles) {
-  return `Limit of ${maxFiles} notes reached; raise contextMap.maxFiles or narrow contextMap.include/exclude`;
-}
-
-const TRUNCATED_ISSUES_TEXT = `Issue list truncated at ${MAX_ISSUES_PER_FOLDER}`;
-
-function plural(count, noun) {
-  return `${count} ${noun}${count === 1 ? '' : 's'}`;
-}
-
-// Groups the issues of one folder by rule, then by note path; issues of a note are ordered by line.
-function groupByRule(issues) {
-  const byRule = new Map();
-  for (const issue of issues) {
-    if (!byRule.has(issue.rule)) {
-      byRule.set(issue.rule, new Map());
-    }
-    const byPath = byRule.get(issue.rule);
-    if (!byPath.has(issue.path)) {
-      byPath.set(issue.path, []);
-    }
-    byPath.get(issue.path).push(issue);
-  }
-  return RULE_NAMES.filter((rule) => byRule.has(rule)).map((rule) => {
-    const byPath = byRule.get(rule);
-    const notes = [...byPath.keys()].sort().map((path) => ({
-      path,
-      issues: byPath.get(path).sort((a, b) => a.line - b.line),
-    }));
-    return { rule, count: notes.reduce((sum, note) => sum + note.issues.length, 0), notes };
-  });
-}
+const EXPAND_YIELD_EVERY = 20;
 
 class IssuesTree {
   constructor(model) {
@@ -60,8 +19,10 @@ class IssuesTree {
     this._emitter = new vscode.EventEmitter();
     this.onDidChangeTreeData = this._emitter.event;
     this._folders = null;
+    this._elements = new Map();
     this._subscription = model.onDidChange(() => {
       this._folders = null;
+      this._elements = new Map();
       this._emitter.fire();
     });
   }
@@ -81,14 +42,63 @@ class IssuesTree {
     }
     switch (element.kind) {
       case 'folder':
-        return this._folderChildren(element.folder);
+        return this._folderChildren(element.folder, element);
       case 'rule':
         return element.group.notes.map((note) => this._noteElement(element, note));
       case 'note':
-        return element.note.issues.map((issue, index) => ({ kind: 'issue', parent: element, issue, index }));
+        return element.note.issues.map((issue, index) => this._issueElement(element, issue, index));
       default:
         return [];
     }
+  }
+
+  // Needed by TreeView.reveal. Elements are cached per snapshot, so the same object comes back every time.
+  getParent(element) {
+    return element.parent;
+  }
+
+  // The scanned folders with their rule groups, as shown in the tree.
+  folders() {
+    return this._snapshot();
+  }
+
+  // Opens every rule group and then the note rows below them, in tree order, at most MAX_EXPANDED_NOTES notes.
+  // One reveal per element with a yield every EXPAND_YIELD_EVERY, so a large tree never blocks the host.
+  // Stops when the tree changes under it. Returns { expandedNotes, totalNotes }.
+  async expandAll(view) {
+    const snapshot = this._snapshot();
+    const ruleElements = [];
+    for (const folder of snapshot) {
+      const parent = snapshot.length === 1 ? undefined : this._folderElement(folder);
+      for (const element of this._folderChildren(folder, parent)) {
+        if (element.kind === 'rule') {
+          ruleElements.push(element);
+        }
+      }
+    }
+    const noteElements = ruleElements
+      .filter((rule) => rule.group.rule !== 'folderWithoutIndex')
+      .flatMap((rule) => this.getChildren(rule));
+    const targets = [...ruleElements, ...noteElements.slice(0, MAX_EXPANDED_NOTES)];
+    let revealed = 0;
+    for (const element of targets) {
+      if (this._folders !== snapshot) {
+        break;
+      }
+      try {
+        await view.reveal(element, { select: false, focus: false, expand: true });
+      } catch (error) {
+        break;
+      }
+      revealed++;
+      if (revealed % EXPAND_YIELD_EVERY === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
+    return {
+      expandedNotes: Math.max(0, revealed - ruleElements.length),
+      totalNotes: noteElements.length,
+    };
   }
 
   getTreeItem(element) {
@@ -122,33 +132,51 @@ class IssuesTree {
   _rootChildren() {
     const folders = this._snapshot();
     if (folders.length === 1) {
-      return this._folderChildren(folders[0]);
+      return this._folderChildren(folders[0], undefined);
     }
-    return folders.map((folder) => ({ kind: 'folder', folder }));
+    return folders.map((folder) => this._folderElement(folder));
   }
 
-  _folderChildren(folder) {
+  _cached(id, create) {
+    if (!this._elements.has(id)) {
+      this._elements.set(id, create());
+    }
+    return this._elements.get(id);
+  }
+
+  _folderElement(folder) {
+    return this._cached(`folder:${folder.key}`, () => ({ kind: 'folder', folder, parent: undefined }));
+  }
+
+  // `parent` is the folder element, or undefined when the single folder is not shown as a row.
+  _folderChildren(folder, parent) {
     if (!folder.scanned) {
       return [];
     }
     const children = [];
     if (!folder.complete) {
-      children.push({ kind: 'banner', folder });
+      children.push(this._cached(`banner:${folder.key}`, () => ({ kind: 'banner', folder, parent })));
     }
     if (folder.issuesTruncated) {
-      children.push({ kind: 'truncated', folder });
+      children.push(this._cached(`truncated:${folder.key}`, () => ({ kind: 'truncated', folder, parent })));
     }
     for (const group of folder.groups) {
-      children.push({ kind: 'rule', folder, group });
+      children.push(this._cached(`rule:${folder.key}:${group.rule}`, () => ({ kind: 'rule', folder, group, parent })));
     }
     if (folder.groups.length === 0 && folder.noteCount > 0) {
-      children.push({ kind: 'empty', folder });
+      children.push(this._cached(`empty:${folder.key}`, () => ({ kind: 'empty', folder, parent })));
     }
     return children;
   }
 
   _noteElement(ruleElement, note) {
-    return { kind: 'note', folder: ruleElement.folder, rule: ruleElement.group.rule, note };
+    const { folder, group } = ruleElement;
+    return this._cached(`note:${folder.key}:${group.rule}:${note.path}`, () => ({ kind: 'note', folder, rule: group.rule, note, parent: ruleElement }));
+  }
+
+  _issueElement(noteElement, issue, index) {
+    const { folder, rule, note } = noteElement;
+    return this._cached(`issue:${folder.key}:${rule}:${note.path}:${index}`, () => ({ kind: 'issue', parent: noteElement, issue, index }));
   }
 
   // ---------- tree items ----------

@@ -35,7 +35,10 @@
     "onView:contextMap.issues",
     "onCommand:contextMap.refresh",
     "onCommand:contextMap.scanFolder",
-    "onCommand:contextMap.openGraph"
+    "onCommand:contextMap.openGraph",
+    "onCommand:contextMap.expandAll",
+    "onCommand:contextMap.copyIssues",
+    "onCommand:contextMap.openIssuesDocument"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -92,6 +95,34 @@
         "icon": "$(type-hierarchy)"
       },
       {
+        "command": "contextMap.expandAll",
+        "title": "Expand All Issues",
+        "category": "Context Map",
+        "icon": "$(expand-all)"
+      },
+      {
+        "command": "contextMap.copyIssues",
+        "title": "Copy Issues as Text",
+        "category": "Context Map",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "contextMap.openIssuesDocument",
+        "title": "Open Issues as Document",
+        "category": "Context Map",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "contextMap.copyGroup",
+        "title": "Copy Group as Text",
+        "category": "Context Map"
+      },
+      {
+        "command": "contextMap.copyPath",
+        "title": "Copy Path",
+        "category": "Context Map"
+      },
+      {
         "command": "contextMap.scanFolder",
         "title": "Scan Folder",
         "category": "Context Map",
@@ -103,6 +134,14 @@
         {
           "command": "contextMap.scanFolder",
           "when": "workspaceFolderCount > 1"
+        },
+        {
+          "command": "contextMap.copyGroup",
+          "when": "false"
+        },
+        {
+          "command": "contextMap.copyPath",
+          "when": "false"
         }
       ],
       "view/title": [
@@ -115,6 +154,21 @@
           "command": "contextMap.refresh",
           "when": "view == contextMap.issues",
           "group": "navigation@2"
+        },
+        {
+          "command": "contextMap.expandAll",
+          "when": "view == contextMap.issues",
+          "group": "navigation@3"
+        },
+        {
+          "command": "contextMap.copyIssues",
+          "when": "view == contextMap.issues",
+          "group": "navigation@4"
+        },
+        {
+          "command": "contextMap.openIssuesDocument",
+          "when": "view == contextMap.issues",
+          "group": "1_export@1"
         }
       ],
       "view/item/context": [
@@ -122,6 +176,16 @@
           "command": "contextMap.scanFolder",
           "when": "view == contextMap.issues && viewItem == contextMapFolder",
           "group": "inline"
+        },
+        {
+          "command": "contextMap.copyGroup",
+          "when": "view == contextMap.issues && viewItem == contextMapRule",
+          "group": "1_copy@1"
+        },
+        {
+          "command": "contextMap.copyPath",
+          "when": "view == contextMap.issues && viewItem =~ /^contextMap(Note|FolderIssue)$/",
+          "group": "1_copy@1"
         }
       ]
     },

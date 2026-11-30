@@ -4,6 +4,8 @@
 const vscode = require('vscode');
 const { ContextModel } = require('./context-model');
 const { IssuesTree } = require('./issues-tree');
+const { buildIssuesText, plural } = require('./lib/issues-text');
+const { MAX_EXPANDED_NOTES } = require('./lib/limits');
 const { DiagnosticsPublisher } = require('./diagnostics');
 const { GraphPanel } = require('./graph-panel');
 
@@ -48,10 +50,64 @@ async function pickFolderKey(model, argument) {
   return picked ? picked.key : undefined;
 }
 
-function registerCommands(model, graphPanel) {
+// Rule row -> that group of its folder; folder row -> that folder; title bar and palette -> every folder.
+function issuesTextFor(tree, argument) {
+  if (argument && argument.kind === 'rule') {
+    return buildIssuesText([argument.folder], { onlyRule: argument.group.rule });
+  }
+  if (argument && argument.kind === 'folder') {
+    return buildIssuesText([argument.folder]);
+  }
+  return buildIssuesText(tree.folders());
+}
+
+async function copyIssues(tree, argument) {
+  const { text, issueCount } = issuesTextFor(tree, argument);
+  if (text === '') {
+    vscode.window.showInformationMessage('Context Map: nothing scanned yet.');
+    return;
+  }
+  await vscode.env.clipboard.writeText(text);
+  vscode.window.showInformationMessage(`Copied ${plural(issueCount, 'issue')}`);
+}
+
+// An untitled document: the extension writes nothing to disk, the user reads, searches and saves it.
+async function openIssuesDocument(tree) {
+  const { text } = issuesTextFor(tree);
+  if (text === '') {
+    vscode.window.showInformationMessage('Context Map: nothing scanned yet.');
+    return;
+  }
+  const document = await vscode.workspace.openTextDocument({ content: text, language: 'markdown' });
+  await vscode.window.showTextDocument(document, { preview: false });
+}
+
+async function copyNotePath(argument) {
+  if (!argument || argument.kind !== 'note') {
+    return;
+  }
+  await vscode.env.clipboard.writeText(argument.note.path === '' ? '.' : argument.note.path);
+  vscode.window.showInformationMessage('Copied path');
+}
+
+async function expandAll(tree, view) {
+  const { expandedNotes, totalNotes } = await tree.expandAll(view);
+  if (totalNotes > expandedNotes) {
+    vscode.window.showInformationMessage(
+      `Context Map: expanded ${expandedNotes} of ${totalNotes} notes (limit ${MAX_EXPANDED_NOTES}); the rest stay collapsed.`
+    );
+  }
+}
+
+function registerCommands(model, graphPanel, tree, view) {
   return [
     vscode.commands.registerCommand('contextMap.refresh', () => model.refresh()),
     vscode.commands.registerCommand('contextMap.openGraph', () => graphPanel.show()),
+    vscode.commands.registerCommand('contextMap.expandAll', () => expandAll(tree, view)),
+    vscode.commands.registerCommand('contextMap.copyIssues', (argument) => copyIssues(tree, argument)),
+    vscode.commands.registerCommand('contextMap.copyGroup', (argument) => copyIssues(tree, argument)),
+    vscode.commands.registerCommand('contextMap.copyPath', (argument) => copyNotePath(argument)),
+    vscode.commands.registerCommand('contextMap.openIssuesDocument', () => openIssuesDocument(tree)),
     vscode.commands.registerCommand('contextMap.scanFolder', async (argument) => {
       model.start();
       if (model.folders().length === 0) {
@@ -104,7 +160,7 @@ function activate(context) {
     view,
     model.onDidChange(updateChrome),
     openGraphWhenViewIsShown(view, graphPanel),
-    ...registerCommands(model, graphPanel)
+    ...registerCommands(model, graphPanel, tree, view)
   );
   model.start();
 }

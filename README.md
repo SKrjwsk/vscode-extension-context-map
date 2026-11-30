@@ -42,6 +42,7 @@ Then run **Developer: Reload Window**.
 1. Open a folder that contains Markdown notes.
 2. Click the Context Map icon in the activity bar. The extension scans the folder and the **Issues** view lists what it found, grouped by rule. Click an entry to open the note at that line.
 3. Click **Open Graph** in the title bar of the view to see the graph.
+4. To hand the findings on: **Expand All Issues** opens every group, **Copy Issues as Text** puts the list on the clipboard as Markdown for a ticket or todo (right-click a rule for just that group), **Open Issues as Document** shows it in an unsaved editor tab. The extension never writes a file.
 
 Nothing is scanned when VS Code starts; the scan runs when you open the view or run a Context Map command.
 

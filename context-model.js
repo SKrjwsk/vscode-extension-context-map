@@ -7,7 +7,7 @@ const { parseNote } = require('./lib/parse');
 const { buildGraph } = require('./lib/graph');
 const { computeIssues } = require('./lib/rules');
 const { normalizeSettings, RULE_NAMES } = require('./lib/settings');
-const { createMatcher } = require('./lib/glob');
+const { compileGlobs, matchesAnyGlob } = require('./lib/glob');
 const { isMarkdownPath, baseName } = require('./lib/path-utils');
 const { IGNORE_FILE_NAME, createIgnoreLookup } = require('./lib/ignore-file');
 const { createRingBuffer, MAX_WATCHER_EVENTS, MAX_DURATIONS } = require('./lib/stats');
@@ -39,18 +39,19 @@ const MISSING_FILE_CODES = new Set(['FileNotFound', 'ENOENT']);
 
 function emptyChanges() {
   // files: Markdown paths; removed: deleted paths that may be folders; added: created paths that may be folders;
-  // rescan: an ignore file was created, changed or deleted, so only a full scan knows what it now hides
-  return { files: new Set(), removed: new Set(), added: new Set(), rescan: false };
+  // ignoreFiles: created, changed or deleted ignore files (unless excluded, only a full scan knows what they now hide)
+  return { files: new Set(), removed: new Set(), added: new Set(), ignoreFiles: new Set() };
 }
 
 function hasChanges(changes) {
-  return changes.files.size > 0 || changes.removed.size > 0 || changes.added.size > 0;
+  return changes.files.size > 0 || changes.removed.size > 0 || changes.added.size > 0 || changes.ignoreFiles.size > 0;
 }
 
 function mergeChanges(target, source) {
   source.files.forEach((path) => target.files.add(path));
   source.removed.forEach((path) => target.removed.add(path));
   source.added.forEach((path) => target.added.add(path));
+  source.ignoreFiles.forEach((path) => target.ignoreFiles.add(path));
 }
 
 // Time to wait before the next flush: the usual debounce, shortened so that the oldest queued
@@ -222,6 +223,7 @@ class ContextModel {
       noteCount: state.graph ? state.graph.notes.length : 0,
       complete: state.complete,
       maxFiles: state.settings.maxFiles,
+      rules: state.settings.rules,
       issues: state.issues,
       issuesTruncated: state.issuesTruncated,
     }));
@@ -405,13 +407,15 @@ class ContextModel {
     this._debounceTimer = setTimeout(() => this._flushChanges(), delay);
   }
 
-  // Returns false for an event that cannot affect the notes (a changed or excluded non-Markdown path).
+  // Returns false for an event that cannot affect the notes (a changed non-Markdown path). Runs in the
+  // watcher callback, so it matches no globs: hostile exclude globs over a deep path take far longer
+  // than one event may block. The incremental update drops the excluded paths and yields while matching.
   _recordPending(state, path, kind) {
     if (baseName(path) === IGNORE_FILE_NAME) {
-      if (!state.settings.useIgnoreFiles || this._isExcludedPath(state, path)) {
+      if (!state.settings.useIgnoreFiles) {
         return false;
       }
-      state.pending.rescan = true;
+      state.pending.ignoreFiles.add(path);
       return true;
     }
     if (isMarkdownPath(path)) {
@@ -421,7 +425,7 @@ class ContextModel {
       }
       return true;
     }
-    if (kind === 'change' || this._isExcludedPath(state, path)) {
+    if (kind === 'change') {
       return false;
     }
     (kind === 'delete' ? state.pending.removed : state.pending.added).add(path);
@@ -431,9 +435,6 @@ class ContextModel {
   _flushChanges() {
     this._firstQueuedAt = null;
     for (const state of this._states.values()) {
-      if (state.pending.rescan) {
-        this._requestFull(state);
-      }
       mergeChanges(state.ready, state.pending);
       state.pending = emptyChanges();
     }
@@ -553,13 +554,20 @@ class ContextModel {
     const startedAt = performance.now();
     const changes = state.ready;
     state.ready = emptyChanges();
+    const { pause } = createTimeSlice();
+    if ((await this._withoutExcluded(state, changes.ignoreFiles, pause)).length > 0) {
+      this._requestFull(state);
+      return;
+    }
     const source = createVscodeFileSource(state.uri, state.nestedPaths);
     const ignores = state.settings.useIgnoreFiles ? createIgnoreLookup(source, (message) => this._reportOnce(state, message)) : null;
     const events = [];
-    let changed = await this._removeDeletedFolders(state, source, changes.removed, events);
-    (await this._collectNotesInNewFolders(state, source, changes.added)).forEach((path) => changes.files.add(path));
+    const removed = await this._withoutExcluded(state, changes.removed, pause);
+    let changed = await this._removeDeletedFolders(state, source, removed, events);
+    const added = await this._withoutExcluded(state, changes.added, pause);
+    (await this._collectNotesInNewFolders(state, source, added, pause)).forEach((path) => changes.files.add(path));
     for (const path of changes.files) {
-      changed = (await this._refreshAndDescribe(state, source, ignores, path, events)) || changed;
+      changed = (await this._refreshAndDescribe(state, source, ignores, path, events, pause)) || changed;
       if (state.needsFull) {
         return;
       }
@@ -573,10 +581,10 @@ class ContextModel {
     this._recordChanges(state, events, performance.now() - startedAt);
   }
 
-  async _refreshAndDescribe(state, source, ignores, path, events) {
+  async _refreshAndDescribe(state, source, ignores, path, events, pause) {
     const before = state.parsed.get(path);
     const startedAt = performance.now();
-    const didChange = await this._refreshNote(state, source, ignores, path);
+    const didChange = await this._refreshNote(state, source, ignores, path, pause);
     if (didChange) {
       events.push(describeChange(path, before, state.parsed.get(path), performance.now() - startedAt));
     }
@@ -617,13 +625,13 @@ class ContextModel {
   }
 
   // Markdown paths inside newly created folders (a folder created or moved in is reported as one event).
-  async _collectNotesInNewFolders(state, source, candidates) {
+  async _collectNotesInNewFolders(state, source, candidates, pause) {
     const found = [];
     for (const candidate of candidates) {
       if ((await isInsideSymlinkedFolder(source, candidate)) || !(await this._isFolder(source, candidate))) {
         continue;
       }
-      if (!(await this._walkFolder(state, source, candidate, found))) {
+      if (!(await this._walkFolder(state, source, candidate, found, pause))) {
         this._requestFull(state);
         return [];
       }
@@ -639,8 +647,10 @@ class ContextModel {
     }
   }
 
-  // Appends the Markdown files below `start` to `found`. Returns false when the tree is too big.
-  async _walkFolder(state, source, start, found) {
+  // Appends the Markdown files below `start` (a folder that is not excluded) to `found`. Returns false
+  // when the tree is too big. Like the full scan, it matches only the entry itself against the excludes,
+  // since the folders above it were matched on the way down.
+  async _walkFolder(state, source, start, found, pause) {
     const pending = [start];
     let walked = 0;
     while (pending.length > 0) {
@@ -650,10 +660,14 @@ class ContextModel {
       }
       for (const entry of await this._listFolder(state, source, folder)) {
         const path = `${folder}/${entry.name}`;
-        if (entry.type === 'dir' && !this._isExcludedPath(state, path)) {
+        if (entry.type === 'dir' && !(await this._isExcludedEntry(state, path, pause))) {
           pending.push(path);
         } else if (entry.type === 'file' && isMarkdownPath(path)) {
           found.push(path);
+        }
+        const slice = pause();
+        if (slice) {
+          await slice;
         }
       }
     }
@@ -670,9 +684,10 @@ class ContextModel {
   }
 
   // Re-reads one note unless its fingerprint (size + mtime) is unchanged. Returns true when the cache changed.
-  async _refreshNote(state, source, ignores, path) {
-    const hiddenByIgnoreFile = ignores !== null && this._isScannable(state, path) && (await ignores.isPathIgnored(path));
-    if (!this._isScannable(state, path) || hiddenByIgnoreFile || (await isInsideSymlinkedFolder(source, path))) {
+  async _refreshNote(state, source, ignores, path, pause) {
+    const scannable = await this._isScannable(state, path, pause);
+    const hiddenByIgnoreFile = scannable && ignores !== null && (await ignores.isPathIgnored(path));
+    if (!scannable || hiddenByIgnoreFile || (await isInsideSymlinkedFolder(source, path))) {
       return this._forgetNote(state, path);
     }
     let info;
@@ -712,34 +727,51 @@ class ContextModel {
     return removed;
   }
 
+  // Include and exclude globs compiled once per settings object (a settings change replaces the object).
   _matchersOf(state) {
     if (state.matchers === null || state.matchers.settings !== state.settings) {
       state.matchers = {
         settings: state.settings,
-        isExcluded: createMatcher(state.settings.exclude),
-        isIncluded: createMatcher(state.settings.include),
+        exclude: compileGlobs(state.settings.exclude),
+        include: compileGlobs(state.settings.include),
       };
     }
     return state.matchers;
   }
 
-  _isScannable(state, path) {
-    return isMarkdownPath(path) && this._matchersOf(state).isIncluded(path) && !this._isExcludedPath(state, path);
+  // Glob matching yields through `pause` (lib/time-slice.js), as in the full scan.
+  async _isScannable(state, path, pause) {
+    if (!isMarkdownPath(path) || !(await matchesAnyGlob(this._matchersOf(state).include, path, pause))) {
+      return false;
+    }
+    return !(await this._isExcludedPath(state, path, pause));
+  }
+
+  // The paths that neither are excluded nor lie in an excluded folder.
+  async _withoutExcluded(state, paths, pause) {
+    const kept = [];
+    for (const path of paths) {
+      if (!(await this._isExcludedPath(state, path, pause))) {
+        kept.push(path);
+      }
+    }
+    return kept;
   }
 
   // True for a path (or any folder above it) that the scan skips: excluded by a glob or inside a nested workspace folder.
-  _isExcludedPath(state, path) {
-    if (state.nestedPaths.some((nested) => path === nested || path.startsWith(nested + '/'))) {
-      return true;
-    }
-    const { isExcluded } = this._matchersOf(state);
+  async _isExcludedPath(state, path, pause) {
     const segments = path.split('/');
     for (let length = 1; length <= segments.length; length++) {
-      if (isExcluded(segments.slice(0, length).join('/'))) {
+      if (await this._isExcludedEntry(state, segments.slice(0, length).join('/'), pause)) {
         return true;
       }
     }
     return false;
+  }
+
+  // The path itself only, not the folders above it.
+  async _isExcludedEntry(state, path, pause) {
+    return state.nestedPaths.includes(path) || matchesAnyGlob(this._matchersOf(state).exclude, path, pause);
   }
 
   // The issues are computed asynchronously (glob rules yield). A settings change during that time sets
