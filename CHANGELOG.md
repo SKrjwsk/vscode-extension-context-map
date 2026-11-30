@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+- `.contextmapignore` files: gitignore-style patterns in any folder of the opened workspace folder exclude folders and notes; an ignored folder is never entered; changing the file rescans the folder
+- Setting `contextMap.useIgnoreFiles` (default on) to switch ignore files off
+
 ## [0.1.0] - 2026-11-30
 
 ### Added

@@ -839,6 +839,84 @@ test('settings decision: full scan, recompute or nothing', () => {
   }
 });
 
+const IGNORE_FILE = '.contextmapignore';
+
+test('ignore files: a created, changed or deleted ignore file triggers a rescan', async () => {
+  await withModel({ 'keep.md': '# Keep\n', 'gen/a.md': '# A\n' }, { debounceMs: 40 }, async ({ model, dir, notes }) => {
+    assert.deepStrictEqual(notes(), ['gen/a.md', 'keep.md']);
+    write(dir, IGNORE_FILE, 'gen/\n');
+    fireWatcher('create', dir, IGNORE_FILE);
+    await waitFor(() => notes().length === 1, 'ignored folder removed after creating the ignore file');
+    write(dir, IGNORE_FILE, 'other/\n');
+    fireWatcher('change', dir, IGNORE_FILE);
+    await waitFor(() => notes().length === 2, 'folder back after the ignore file changed');
+    write(dir, IGNORE_FILE, 'keep.md\n');
+    fireWatcher('change', dir, IGNORE_FILE);
+    await waitFor(() => notes().length === 1 && notes()[0] === 'gen/a.md', 'other note ignored');
+    fs.unlinkSync(path.join(dir, IGNORE_FILE));
+    fireWatcher('delete', dir, IGNORE_FILE);
+    await waitFor(() => notes().length === 2, 'everything back after deleting the ignore file');
+  });
+});
+
+test('ignore files: an incremental update of an ignored note leaves the same graph as a fresh scan', async () => {
+  const files = { [IGNORE_FILE]: 'vault/\n*.draft.md\n', 'keep.md': '# Keep\n', 'vault/a.md': '# A\n', ['docs/' + IGNORE_FILE]: '!x.draft.md\n' };
+  await withModel(files, { debounceMs: 40 }, async ({ model, dir, notes }) => {
+    assert.deepStrictEqual(notes(), ['keep.md']);
+    write(dir, 'vault/a.md', '# A changed\n[[keep]]\n');
+    write(dir, 'vault/b.md', '# B\n');
+    write(dir, 'top.draft.md', '# Draft\n');
+    write(dir, 'docs/x.draft.md', '# Allowed\n');
+    write(dir, 'docs/y.draft.md', '# Ignored\n');
+    ['vault/a.md', 'vault/b.md', 'top.draft.md', 'docs/x.draft.md', 'docs/y.draft.md'].forEach((p) => fireWatcher('create', dir, p));
+    await waitFor(() => notes().includes('docs/x.draft.md'), 'allowed note added');
+    await sleep(200);
+    const incremental = notes();
+    assert.deepStrictEqual(incremental, ['docs/x.draft.md', 'keep.md']);
+    model.refresh();
+    await sleep(100);
+    await waitFor(() => !model.isScanning, 'full scan');
+    assert.deepStrictEqual(notes(), incremental);
+  });
+});
+
+test('ignore files: useIgnoreFiles=false ignores the files and their watcher events', async () => {
+  const { ContextModel } = require(path.join(extensionDir, 'context-model.js'));
+  const dir = fs.mkdtempSync(path.join(tmp, 'model-'));
+  write(dir, IGNORE_FILE, 'a.md\n');
+  write(dir, 'a.md', '# A\n');
+  setSetting(dir, 'useIgnoreFiles', false);
+  const previousFolders = vscodeStub.workspace.workspaceFolders;
+  vscodeStub.workspace.workspaceFolders = [workspaceFolder(dir)];
+  const model = new ContextModel({ debounceMs: 40 });
+  try {
+    model.start();
+    vscodeStub.workspace.workspaceFolders = previousFolders;
+    await waitFor(() => model.graphOf(keyOf(dir)) !== null && !model.isScanning, 'first scan');
+    assert.strictEqual(model.graphOf(keyOf(dir)).graph.notes.length, 1);
+    const revision = model.graphOf(keyOf(dir)).revision;
+    fireWatcher('change', dir, IGNORE_FILE);
+    await sleep(250);
+    assert.strictEqual(model.graphOf(keyOf(dir)).revision, revision);
+  } finally {
+    clearSetting(dir, 'useIgnoreFiles');
+    vscodeStub.workspace.workspaceFolders = previousFolders;
+    model.dispose();
+  }
+});
+
+test('manifest: the watcher sees dot files such as the ignore file', () => {
+  const source = fs.readFileSync(path.join(extensionDir, 'context-model.js'), 'utf8');
+  assert.ok(source.includes("'**/*'"), 'the watcher pattern covers every path');
+  assert.ok(manifest.contributes.configuration.properties['contextMap.useIgnoreFiles'].default === true);
+});
+
+test('settings decision: useIgnoreFiles needs a full scan', () => {
+  const { decideRefresh } = require(path.join(extensionDir, 'context-model.js'));
+  const { normalizeSettings } = require(path.join(extensionDir, 'lib/settings.js'));
+  assert.strictEqual(decideRefresh(normalizeSettings({}), normalizeSettings({ useIgnoreFiles: false })), 'full');
+});
+
 test('dispose stops the watchers and closes the graph panel', () => {
   context.subscriptions.forEach((subscription) => subscription.dispose());
   assert.ok(watchers.length > 0 && watchers.every((w) => w.disposed));

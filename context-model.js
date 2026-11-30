@@ -8,7 +8,8 @@ const { buildGraph } = require('./lib/graph');
 const { computeIssues } = require('./lib/rules');
 const { normalizeSettings, RULE_NAMES } = require('./lib/settings');
 const { createMatcher } = require('./lib/glob');
-const { isMarkdownPath } = require('./lib/path-utils');
+const { isMarkdownPath, baseName } = require('./lib/path-utils');
+const { IGNORE_FILE_NAME, createIgnoreLookup } = require('./lib/ignore-file');
 const { createRingBuffer, MAX_WATCHER_EVENTS, MAX_DURATIONS } = require('./lib/stats');
 const { performance } = require('perf_hooks');
 const { createVscodeFileSource, relativePathOf } = require('./vscode-file-source');
@@ -30,14 +31,16 @@ const SETTING_KEYS = [
   'pathLinks',
   'maxFiles',
   'maxFileSizeKb',
+  'useIgnoreFiles',
 ];
 // descriptionField is read while parsing, so a change needs the files again (SPEC lists the others)
-const FULL_SCAN_KEYS = ['include', 'exclude', 'groupDepth', 'descriptionField', 'maxFiles', 'maxFileSizeKb'];
+const FULL_SCAN_KEYS = ['include', 'exclude', 'groupDepth', 'descriptionField', 'maxFiles', 'maxFileSizeKb', 'useIgnoreFiles'];
 const MISSING_FILE_CODES = new Set(['FileNotFound', 'ENOENT']);
 
 function emptyChanges() {
-  // files: Markdown paths; removed: deleted paths that may be folders; added: created paths that may be folders
-  return { files: new Set(), removed: new Set(), added: new Set() };
+  // files: Markdown paths; removed: deleted paths that may be folders; added: created paths that may be folders;
+  // rescan: an ignore file was created, changed or deleted, so only a full scan knows what it now hides
+  return { files: new Set(), removed: new Set(), added: new Set(), rescan: false };
 }
 
 function hasChanges(changes) {
@@ -354,13 +357,15 @@ class ContextModel {
   }
 
   _readSettings(state) {
-    const report = (message) => {
-      if (!state.reported.has(message)) {
-        state.reported.add(message);
-        this._log(`[${state.name}] ${message}`);
-      }
-    };
-    return normalizeSettings(readRawSettings(state.uri), report);
+    return normalizeSettings(readRawSettings(state.uri), (message) => this._reportOnce(state, message));
+  }
+
+  // Logs a message once per folder, however often the same scan problem comes back.
+  _reportOnce(state, message) {
+    if (!state.reported.has(message)) {
+      state.reported.add(message);
+      this._log(`[${state.name}] ${message}`);
+    }
   }
 
   _onConfigurationChanged(event) {
@@ -397,6 +402,13 @@ class ContextModel {
 
   // Returns false for an event that cannot affect the notes (a changed or excluded non-Markdown path).
   _recordPending(state, path, kind) {
+    if (baseName(path) === IGNORE_FILE_NAME) {
+      if (!state.settings.useIgnoreFiles || this._isExcludedPath(state, path)) {
+        return false;
+      }
+      state.pending.rescan = true;
+      return true;
+    }
     if (isMarkdownPath(path)) {
       state.pending.files.add(path);
       if (kind === 'delete') {
@@ -414,6 +426,9 @@ class ContextModel {
   _flushChanges() {
     this._firstQueuedAt = null;
     for (const state of this._states.values()) {
+      if (state.pending.rescan) {
+        this._requestFull(state);
+      }
       mergeChanges(state.ready, state.pending);
       state.pending = emptyChanges();
     }
@@ -500,6 +515,7 @@ class ContextModel {
       state.complete = result.complete;
       state.folderErrors = result.folderErrors;
       state.scanned = true;
+      result.ignoreProblems.forEach((message) => this._reportOnce(state, message));
       result.folderErrors.forEach((error) => this._log(`[${state.name}] Cannot list folder "${error.path}": ${error.message}`));
       this._rebuild(state);
       this._recordDuration(state, 'full', performance.now() - startedAt);
@@ -532,11 +548,12 @@ class ContextModel {
     const changes = state.ready;
     state.ready = emptyChanges();
     const source = createVscodeFileSource(state.uri, state.nestedPaths);
+    const ignores = state.settings.useIgnoreFiles ? createIgnoreLookup(source, (message) => this._reportOnce(state, message)) : null;
     const events = [];
     let changed = await this._removeDeletedFolders(state, source, changes.removed, events);
     (await this._collectNotesInNewFolders(state, source, changes.added)).forEach((path) => changes.files.add(path));
     for (const path of changes.files) {
-      changed = (await this._refreshAndDescribe(state, source, path, events)) || changed;
+      changed = (await this._refreshAndDescribe(state, source, ignores, path, events)) || changed;
       if (state.needsFull) {
         return;
       }
@@ -550,10 +567,10 @@ class ContextModel {
     this._recordChanges(state, events, performance.now() - startedAt);
   }
 
-  async _refreshAndDescribe(state, source, path, events) {
+  async _refreshAndDescribe(state, source, ignores, path, events) {
     const before = state.parsed.get(path);
     const startedAt = performance.now();
-    const didChange = await this._refreshNote(state, source, path);
+    const didChange = await this._refreshNote(state, source, ignores, path);
     if (didChange) {
       events.push(describeChange(path, before, state.parsed.get(path), performance.now() - startedAt));
     }
@@ -647,8 +664,9 @@ class ContextModel {
   }
 
   // Re-reads one note unless its fingerprint (size + mtime) is unchanged. Returns true when the cache changed.
-  async _refreshNote(state, source, path) {
-    if (!this._isScannable(state, path) || (await isInsideSymlinkedFolder(source, path))) {
+  async _refreshNote(state, source, ignores, path) {
+    const hiddenByIgnoreFile = ignores !== null && this._isScannable(state, path) && (await ignores.isPathIgnored(path));
+    if (!this._isScannable(state, path) || hiddenByIgnoreFile || (await isInsideSymlinkedFolder(source, path))) {
       return this._forgetNote(state, path);
     }
     let info;

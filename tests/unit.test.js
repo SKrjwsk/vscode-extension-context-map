@@ -1020,4 +1020,164 @@ test('stats: computeStats on a graph without notes', async () => {
   assert.strictEqual(stats.computeStats({ graph, issues, activeRules }).issuesByRule.length, activeRules.length);
 });
 
+// ---------- ignore files ----------
+
+const IGNORE = '.contextmapignore';
+const BOM = String.fromCharCode(0xfeff);
+const note = '# N\n';
+const scannedPaths = (result) => result.scan.entries.map((entry) => entry.path);
+
+test('ignore: a name without slash matches at any depth; a slash in the middle or a leading slash anchors', async () => {
+  const files = { [IGNORE]: 'drafts\n/top\nsub/inner\n', 'a.md': note, 'drafts/x.md': note, 'deep/drafts/y.md': note, 'top/t.md': note, 'deep/top/u.md': note, 'sub/inner/v.md': note, 'deep/sub/inner/w.md': note };
+  assert.deepStrictEqual(scannedPaths(await load(files)), ['a.md', 'deep/sub/inner/w.md', 'deep/top/u.md']);
+});
+
+test('ignore: a trailing slash matches directories only', async () => {
+  const files = { [IGNORE]: 'build-out/\n*.tmp.md/\n', 'build-out/a.md': note, 'x/build-out.md': note, 'x/ok.md': note };
+  const result = await load(files);
+  assert.deepStrictEqual(scannedPaths(result), ['x/build-out.md', 'x/ok.md']);
+  const fileNamedLikeDir = await load({ [IGNORE]: 'notes.md/\n', 'notes.md': note });
+  assert.deepStrictEqual(scannedPaths(fileNamedLikeDir), ['notes.md']);
+});
+
+test('ignore: star, double star, question mark and braces work as in globs; matching is case-insensitive', async () => {
+  const files = { [IGNORE]: '*.draft.md\ngen/**/out\nv?.md\n{alpha,beta}/\n', 'a.draft.md': note, 'GEN/q/OUT/z.md': note, 'v1.md': note, 'v12.md': note, 'Alpha/a.md': note, 'beta/b.md': note, 'gamma/c.md': note };
+  assert.deepStrictEqual(scannedPaths(await load(files)), ['v12.md', 'gamma/c.md']);
+});
+
+test('ignore: the last matching pattern wins within a file', async () => {
+  const files = { [IGNORE]: '*.md\n!keep.md\n', 'keep.md': note, 'drop.md': note };
+  assert.deepStrictEqual(scannedPaths(await load(files)), ['keep.md']);
+  const reversed = { [IGNORE]: '!keep.md\n*.md\n', 'keep.md': note, 'drop.md': note };
+  assert.deepStrictEqual(scannedPaths(await load(reversed)), []);
+});
+
+test('ignore: a pattern cannot re-include a file below an ignored directory', async () => {
+  const files = { [IGNORE]: 'vault/\n!vault/keep.md\n', 'vault/keep.md': note, 'other.md': note };
+  const result = await load(files);
+  assert.deepStrictEqual(scannedPaths(result), ['other.md']);
+  assert.ok(!result.source.calls.listed.includes('vault'), 'the ignored folder is never listed');
+});
+
+test('ignore: a deeper file overrides a shallower one and applies relative to its own folder', async () => {
+  const files = {
+    [IGNORE]: '*.draft.md\nsecret/\n',
+    ['docs/' + IGNORE]: '!*.draft.md\n/local.md\n',
+    'docs/a.draft.md': note,
+    'docs/local.md': note,
+    'docs/sub/local.md': note,
+    'docs/secret/s.md': note,
+    'other/b.draft.md': note,
+  };
+  assert.deepStrictEqual(scannedPaths(await load(files)), ['docs/a.draft.md', 'docs/sub/local.md']);
+});
+
+test('ignore: patterns of a nested file do not leak to sibling folders', async () => {
+  const files = { ['a/' + IGNORE]: 'x.md\n', 'a/x.md': note, 'b/x.md': note };
+  assert.deepStrictEqual(scannedPaths(await load(files)), ['b/x.md']);
+});
+
+test('ignore: backslash escapes keep a leading hash or exclamation mark literal', async () => {
+  const files = { [IGNORE]: '\\#hash.md\n\\!bang.md\n# comment\n', '#hash.md': note, '!bang.md': note, 'comment.md': note };
+  assert.deepStrictEqual(scannedPaths(await load(files)), ['comment.md']);
+});
+
+test('ignore: CRLF, BOM, blank lines, comments and trailing spaces are handled', async () => {
+  const text = `${BOM}# comment\r\n\r\nskip-me.md   \r\n\t\r\nold/ \r\n`;
+  const files = { [IGNORE]: text, 'skip-me.md': note, 'old/a.md': note, 'keep.md': note };
+  assert.deepStrictEqual(scannedPaths(await load(files)), ['keep.md']);
+});
+
+test('ignore: the ignore file itself is never a note, and a symlinked ignore file is not followed', async () => {
+  const plain = await load({ [IGNORE]: '*.md\n', 'a.md': note });
+  assert.deepStrictEqual(scannedPaths(plain), []);
+  const linked = await load({ [IGNORE]: '*.md\n', 'a.md': note }, {}, { symlinks: [IGNORE] });
+  assert.deepStrictEqual(scannedPaths(linked), ['a.md']);
+  assert.ok(!linked.source.calls.read.includes(IGNORE));
+});
+
+test('ignore: useIgnoreFiles=false reads no ignore file and ignores nothing', async () => {
+  const result = await load({ [IGNORE]: 'a.md\n', 'a.md': note }, { useIgnoreFiles: false });
+  assert.deepStrictEqual(scannedPaths(result), ['a.md']);
+  assert.ok(!result.source.calls.read.includes(IGNORE));
+});
+
+test('ignore: combines with exclude and include; excluded by either is excluded', async () => {
+  const files = { [IGNORE]: 'a.md\n', 'a.md': note, 'b.md': note, 'c.md': note, 'd.txt': 'x' };
+  const result = await load(files, { exclude: ['b.md'] });
+  assert.deepStrictEqual(scannedPaths(result), ['c.md']);
+});
+
+test('ignore: more than 1000 patterns - the first 1000 are used and one problem is reported', async () => {
+  const lines = Array.from({ length: 1005 }, (_, i) => `gen${i}.md`);
+  const files = { [IGNORE]: lines.join('\n'), 'gen999.md': note, 'gen1000.md': note, 'keep.md': note };
+  const result = await load(files);
+  assert.deepStrictEqual(scannedPaths(result), ['gen1000.md', 'keep.md']);
+  assert.strictEqual(result.scan.ignoreProblems.length, 1);
+  assert.ok(result.scan.ignoreProblems[0].includes('1000'));
+});
+
+test('ignore: a file over 64 KB is read only up to the limit, cut at a line end', async () => {
+  const padding = '#'.repeat(100) + '\n';
+  const head = 'first.md\n' + padding.repeat(700);
+  const text = head + 'last.md\n' + padding.repeat(10);
+  assert.ok(head.length > 65536, 'the last pattern lies beyond the limit');
+  const files = { [IGNORE]: text, 'first.md': note, 'last.md': note };
+  const result = await load(files);
+  assert.deepStrictEqual(scannedPaths(result), ['last.md']);
+  assert.ok(result.scan.ignoreProblems.some((message) => message.includes('64 KB')));
+});
+
+test('ignore: an unreadable ignore file is reported and the scan continues', async () => {
+  const result = await load({ [IGNORE]: 'a.md\n', 'a.md': note }, {}, { unreadable: [IGNORE] });
+  assert.deepStrictEqual(scannedPaths(result), ['a.md']);
+  assert.strictEqual(result.scan.ignoreProblems.length, 1);
+  assert.ok(result.scan.ignoreProblems[0].includes(IGNORE));
+});
+
+test('ignore: an invalid pattern is skipped and reported; valid ones still apply', async () => {
+  const result = await load({ [IGNORE]: '{broken\nb.md\n', 'a.md': note, 'b.md': note });
+  assert.deepStrictEqual(scannedPaths(result), ['a.md']);
+  assert.strictEqual(result.scan.ignoreProblems.length, 1);
+});
+
+test('ignore: a ReDoS-shaped pattern matches in linear time', async () => {
+  const longName = 'a'.repeat(5000) + '.md';
+  const files = { [IGNORE]: '*a*a*a*a*a*a*a*a*a*a*b\n**/*a*a*a*a*a*a*a*a*a*a*b\n', [longName]: note, 'ok.md': note };
+  const startedAt = Date.now();
+  const result = await load(files);
+  assert.ok(Date.now() - startedAt < 3000, 'finished quickly');
+  assert.deepStrictEqual(scannedPaths(result), [longName, 'ok.md'].sort());
+});
+
+test('ignore: isPathIgnored (incremental lookup) agrees with the full scan', async () => {
+  const { createIgnoreLookup } = lib('ignore-file.js');
+  const files = {
+    [IGNORE]: 'vault/\n*.draft.md\n',
+    ['docs/' + IGNORE]: '!a.draft.md\nsecret.md\n',
+    ['vault/inside/' + IGNORE]: '!*.md\n',
+    'vault/inside/n.md': note,
+    'docs/a.draft.md': note,
+    'docs/b.draft.md': note,
+    'docs/secret.md': note,
+    'docs/ok.md': note,
+    'top.draft.md': note,
+    'top.md': note,
+  };
+  const full = new Set(scannedPaths(await load(files)));
+  const lookup = createIgnoreLookup(createMemoryFileSource(files));
+  const allNotes = Object.keys(files).filter((p) => p.endsWith('.md') && !p.endsWith(IGNORE));
+  for (const notePath of allNotes) {
+    assert.strictEqual(!(await lookup.isPathIgnored(notePath)), full.has(notePath), notePath);
+  }
+});
+
+test('ignore: normalizeSettings knows useIgnoreFiles', () => {
+  assert.strictEqual(normalizeSettings({}).useIgnoreFiles, true);
+  assert.strictEqual(normalizeSettings({ useIgnoreFiles: false }).useIgnoreFiles, false);
+  const problems = [];
+  assert.strictEqual(normalizeSettings({ useIgnoreFiles: 'no' }, (m) => problems.push(m)).useIgnoreFiles, true);
+  assert.strictEqual(problems.length, 1);
+});
+
 runAll();

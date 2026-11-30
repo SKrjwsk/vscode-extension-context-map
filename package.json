@@ -141,6 +141,12 @@
           "scope": "resource",
           "description": "Globs of files and folders that are never scanned. Excluded folders are not entered. Only this setting decides what is skipped; .gitignore and files.exclude are not read."
         },
+        "contextMap.useIgnoreFiles": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Read .contextmapignore files (gitignore-style patterns) found in the workspace folder and its subfolders; what they match is not scanned. Combines with include and exclude."
+        },
         "contextMap.groupDepth": {
           "type": "integer",
           "minimum": 1,

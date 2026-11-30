@@ -14,7 +14,7 @@ A VS Code extension that shows how the Markdown notes of the open folder connect
 - Convention-specific rules built into the code (the user configures them)
 - Languages other than Markdown (`.md`, `.markdown`)
 - VS Code for the Web (vscode.dev, github.dev): a web extension must be bundled into one file, which needs a build step
-- Reading `.gitignore` or VS Code's `files.exclude`; only `contextMap.exclude` decides what is scanned
+- Reading `.gitignore` or VS Code's `files.exclude`; only `contextMap.exclude`, `contextMap.include` and `.contextmapignore` files decide what is scanned
 
 ## Anti-goals
 - A convention of one project baked in as a default (an assistant's instruction file name, a project's archive or task folder name)
@@ -40,7 +40,8 @@ A VS Code extension that shows how the Markdown notes of the open folder connect
 lib/            pure logic, unit-tested in plain Node
   file-source.js   FileSource contract + Node `fs` adapter (tests)
   glob.js          glob matching used by include, exclude and rule settings
-  scan.js          list notes under excludes / limits
+  ignore-file.js   `.contextmapignore` parsing and matching
+  scan.js          list notes under excludes, ignore files / limits
   parse.js         frontmatter + links from one note
   graph.js         notes + edges + resolution + degrees
   rules.js         graph + settings -> issues
@@ -97,16 +98,27 @@ All settings have `resource` scope, so each workspace folder can have its own va
 - `contextMap.include` (globs; default `["**/*.md", "**/*.markdown"]`; only `.md`/`.markdown` files are ever notes)
 - `contextMap.exclude` (globs; default `["node_modules", "vendor", ".git", "dist", "build", "out", ".venv", "var", "cache", ".cache", "coverage", "target", "__pycache__", ".next", ".nuxt", ".gradle", ".tox", ".mypy_cache", "tmp"]`)
 - `contextMap.groupDepth` (integer ≥ 1, default 1), `contextMap.descriptionField`, `contextMap.indexFileNames` (file names), `contextMap.orphanIgnore` (globs), `contextMap.requiredFields`, `contextMap.rules.<rule>` (boolean)
+- `contextMap.useIgnoreFiles` (boolean, default `true`): read `.contextmapignore` files (below); `false` ignores them
 - `contextMap.pathLinks` (boolean, default `true`): paths in backticks create edges
 - `contextMap.maxFiles` (default 5000), `contextMap.maxFileSizeKb` (default 512; larger files are notes without parsing, with a warning)
 - Glob syntax (`lib/glob.js`): `*`, `**`, `?`, `{a,b}`, matched against the path relative to the workspace folder; a pattern without `/` matches a file or folder name at any depth. An invalid pattern or a malformed `requiredFields` entry is skipped and reported once in the "Context Map" output channel
 
+## Ignore files (`.contextmapignore`)
+A gitignore-style file that excludes folders and notes without touching settings. Implemented in `lib/ignore-file.js`; patterns compile through the linear-time matcher of `lib/glob.js` (no backtracking regular expressions).
+- Where: any folder of the opened workspace folder. The scan reads the file (through the `FileSource`, so remote and virtual workspaces work) when it enters the folder; its patterns apply to that folder and everything below it, relative to that folder. The file name is exactly `.contextmapignore`. Nothing above the opened workspace folder is read: an ignore file in a parent of the workspace folder has no effect, so put one in the folder you open
+- Syntax: one pattern per line; blank lines and lines starting with `#` are skipped; trailing spaces and tabs are trimmed; a trailing `/` matches directories only; a leading `/` or a `/` in the middle anchors the pattern to the folder of the ignore file; a pattern without `/` matches a name at any depth below; `*`, `**`, `?`, `{a,b}` as in the glob syntax; `!pattern` re-includes; `\#` and `\!` at the start of a line are literal. UTF-8, BOM and CRLF are accepted. Matching is case-insensitive
+- Order: within one file the last matching pattern wins; a deeper file is evaluated after a shallower one, so it overrides it
+- An ignored folder is never listed or entered (that is the saving), so a `!` pattern cannot re-include a file below an ignored folder, as in git. Unignore the folder itself, or do not ignore it and ignore its contents selectively
+- Combines with `contextMap.include` and `contextMap.exclude`: a note excluded by any of them is not scanned. The ignore file is not a note (not Markdown). A symlinked ignore file is not followed
+- Limits: only the first 64 KB of a file are read (cut at a line end) and only its first 1000 patterns are used. An unreadable file counts as empty, and an invalid pattern is skipped; each problem is reported once per workspace folder in the "Context Map" output channel and the scan continues
+- Refresh: a created, changed or deleted `.contextmapignore` (watcher event, same debounce) triggers a full scan of that workspace folder. An incremental update of a note applies the ignore files above it (looked up top-down, memoised per update), so a changed note inside an ignored folder stays out and the result equals a fresh scan. A watcher event of an ignore file inside an excluded folder, or with `useIgnoreFiles` off, is dropped
+
 ## Scan and refresh
 - No scan at VS Code start: the extension activates when a Context Map view is opened or a Context Map command runs; then it scans every workspace folder
 - Asynchronous and cancellable; reads at most 4 files at a time; yields to the event loop (`setImmediate`) after every 50 files and every 50 layout iterations
-- Applies excludes before descending into a folder; symlinks (files and folders) are not followed, which also rules out loops; `stat` before reading, files over `maxFileSizeKb` are not read
+- Applies excludes and ignore files before descending into a folder; symlinks (files and folders) are not followed, which also rules out loops; `stat` before reading, files over `maxFileSizeKb` are not read
 - At `maxFiles` notes the scan stops: the views show the partial graph with a banner "Limit of N notes reached; raise `contextMap.maxFiles` or narrow `contextMap.include`/`exclude`". There is no total count, because the rest was not listed
-- Incremental: `FileSystemWatcher` on Markdown files, 500 ms debounce; changed, created and deleted files are re-read (fingerprint first), then the graph and all rules are recomputed from cached parse results. A change of `include`, `exclude`, `groupDepth`, `descriptionField`, `maxFiles` or `maxFileSizeKb` triggers a full scan; other settings recompute from the cache. The Refresh command always runs a full scan (watchers can miss events on network and remote file systems)
+- Incremental: `FileSystemWatcher` on Markdown files, 500 ms debounce; changed, created and deleted files are re-read (fingerprint first), then the graph and all rules are recomputed from cached parse results. A change of `include`, `exclude`, `useIgnoreFiles`, `groupDepth`, `descriptionField`, `maxFiles` or `maxFileSizeKb` triggers a full scan; other settings recompute from the cache. The Refresh command always runs a full scan (watchers can miss events on network and remote file systems)
 - Every file access is wrapped; a failure becomes a note warning or, for a folder, a line in the output channel
 - Multi-root: one graph per workspace folder; links never cross folders. A workspace folder nested inside another is excluded from the outer folder's scan
 - Measured scan cost: a folder tree with ~345,000 non-note files needed ~12 s for one full directory walk (about 36 µs per entry) before the walk was optimised; parsing is cheap, ~100 ms per 1000 notes. The walk skips non-folder, non-Markdown entries without sorting or glob matching and awaits only every 50 entries. On a synthetic tree of 60,000 non-note files in 1,500 folders plus 20 notes (local disk, Node `FileSource`, default-sized exclude list) the walk went from ~165 ms to ~53 ms; the remote or virtual file system case and the real-tree time after the optimisation are **unmeasured**. Users with huge generated trees should add them to `contextMap.exclude`
@@ -133,8 +145,8 @@ All settings have `resource` scope, so each workspace folder can have its own va
 
 ## Tests
 - Runner `tests/run-tests.sh`, work files in a temp directory outside the source
-- Unit (`tests/unit.test.js`, plain Node, in-memory `FileSource`): decoding (BOM, CRLF, invalid UTF-8), frontmatter subset, link extraction (all kinds, code and comment skipping), resolution (alias, heading, embed, ambiguity, case, NFC vs NFD names, `\` separators, `/`-rooted links, targets above the root), globs, every rule including the suspended rules on an incomplete graph, excludes, limits and symlink skipping, groups at depth 1 and 2 and the root group, layout determinism, a 512 KB single-line note parsed in linear time
-- Smoke (`tests/smoke.test.js`, stubbed `vscode`): tree, diagnostics, commands, webview message validation (unknown type, wrong field types, unknown path), settings changes, multi-root
+- Unit (`tests/unit.test.js`, plain Node, in-memory `FileSource`): decoding (BOM, CRLF, invalid UTF-8), frontmatter subset, link extraction (all kinds, code and comment skipping), resolution (alias, heading, embed, ambiguity, case, NFC vs NFD names, `\` separators, `/`-rooted links, targets above the root), globs, every rule including the suspended rules on an incomplete graph, excludes, ignore files (anchoring, directories only, depth, negation order, nested override, escapes, CRLF and BOM, limits, switch off, unlisted ignored folders, ReDoS-shaped pattern, lookup equal to the scan), limits and symlink skipping, groups at depth 1 and 2 and the root group, layout determinism, a 512 KB single-line note parsed in linear time
+- Smoke (`tests/smoke.test.js`, stubbed `vscode`): tree, diagnostics, commands, webview message validation (unknown type, wrong field types, unknown path), settings changes, rescan on ignore-file change, incremental update equal to a fresh scan with ignore files, multi-root
 - Manual check before each release (not automated): one remote workspace (SSH, WSL or container) and one folder on Windows
 - Fixtures are synthetic and generated in a temp directory
 

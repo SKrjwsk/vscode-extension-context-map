@@ -50,6 +50,22 @@ Nothing is scanned when VS Code starts; the scan runs when you open the view or 
 - **Keeping your own note convention.** Say every decision record needs `status` and `date`. Add `{ "glob": "docs/decisions/*.md", "fields": ["status", "date"] }` to `contextMap.requiredFields` and every note that lacks one shows up. Turn on `missingDescription` if each note should carry a description.
 - **Finding what nothing points to.** Turn on `orphan` for notes no other note links to, and `folderWithoutIndex` for folders that have notes but no `README.md` or `index.md`. Both are off by default because they depend on how you organise notes.
 
+## Ignoring folders
+
+Put a file named `.contextmapignore` in the folder you open, or in any folder below it. It works like `.gitignore`: one pattern per line, `#` starts a comment, `!` re-includes, a trailing `/` matches folders only, a leading `/` anchors a pattern to the folder of the file. A file applies to its folder and everything below it.
+
+```
+# folders
+node_modules/
+vendor/
+generated/
+
+# files
+*.draft.md
+```
+
+An ignored folder is never entered, which is also the fastest way to skip a huge tree. For that reason `!` cannot bring back a note below an ignored folder. The file combines with `contextMap.include` and `contextMap.exclude`; a note excluded by any of them is not scanned. Only the first 64 KB and 1000 patterns are used, and a file in a parent of the opened folder is not read. Changing the file rescans the folder. Set `contextMap.useIgnoreFiles` to `false` to switch the feature off.
+
 ## How it works
 
 ![Diagram: the open folder is read through the VS Code file API, goes through scan, parse, graph and rules in lib/, and feeds the Issues view, the Problems panel and the graph view](./docs/how-it-works.svg)
@@ -74,12 +90,13 @@ When the limit stops a scan, the views show the partial graph with a banner, and
 All settings are under `contextMap.` and can differ per workspace folder.
 
 - `include`: globs of files to scan (default `**/*.md`, `**/*.markdown`)
-- `exclude`: globs never scanned (default `node_modules`, `vendor`, `.git`, `dist`, `build`, `out`, `.venv`, `var`, `cache`, `.cache`, `coverage`, `target`, `__pycache__`, `.next`, `.nuxt`, `.gradle`, `.tox`, `.mypy_cache`, `tmp`); `.gitignore` is not read
+- `exclude`: globs never scanned (default `node_modules`, `vendor`, `.git`, `dist`, `build`, `out`, `.venv`, `var`, `cache`, `.cache`, `coverage`, `target`, `__pycache__`, `.next`, `.nuxt`, `.gradle`, `.tox`, `.mypy_cache`, `tmp`); `.gitignore` is not read; see [Ignoring folders](#ignoring-folders) for `.contextmapignore`
 - `groupDepth`: how many leading folder segments form a group (default 1)
 - `descriptionField`: frontmatter field with the description (default `description`)
 - `indexFileNames`: names that make a note the index of its folder (default `README.md`, `index.md`)
 - `orphanIgnore`: globs the orphan rule skips (default `CHANGELOG.md`)
 - `requiredFields`: list of `{ glob, fields }`, fields that matching notes must have (default empty)
+- `useIgnoreFiles`: read `.contextmapignore` files (default on)
 - `pathLinks`: count a path in backticks as a link when it names an existing note (default on)
 - `maxFiles`, `maxFileSizeKb`: scan limits (defaults 5000 and 512)
 - `rules.deadLink`, `rules.ambiguousWikilink`, `rules.fileWarning`, `rules.requiredFields`: on by default
@@ -93,7 +110,7 @@ Glob syntax: `*`, `**`, `?`, `{a,b}`; a pattern without a slash matches a name a
 - **Markdown only.** Files with other extensions are never notes, and links to them are ignored.
 - **Symlinks are skipped**, files and folders alike.
 - **Not supported:** VS Code for the Web (vscode.dev, github.dev) and reference-style links. Indented code blocks are not detected, so links inside them count.
-- **Excludes come only from `contextMap.exclude`.** `.gitignore` and `files.exclude` are not read.
+- **What is skipped comes only from `contextMap.exclude` and `.contextmapignore` files.** `.gitignore` and `files.exclude` are not read.
 - **Links never cross workspace folders.** In a multi-root workspace each folder has its own graph.
 - **Remote and Windows:** files are read through the VS Code file API, but only the unit and smoke tests run in CI; remote workspaces and Windows are not covered by them.
 
