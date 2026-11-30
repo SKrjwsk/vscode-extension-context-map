@@ -10,11 +10,14 @@
   const MAX_SCALE = 8;
   const CLICK_DISTANCE = 4;
   const SAVE_DELAY_MS = 300;
-  // Groups come largest first. The six largest get hues that stay apart also for red-green colour blindness
-  // (simulated deuteranopia and protanopia, CIELAB distance at least 16 for the first 11); groups 7-12 get
-  // darker hues in between. Warm and cool alternate. No pure red: red means "issue".
-  const GROUP_HUES = [210, 65, 140, 335, 185, 240, 25, 160, 315, 215, 135, 270];
-  const FIRST_TIER_SIZE = 6;
+  // No hue per group: notes are slate (a faint cool tint), so the accent colour keeps its meaning (problems,
+  // counters, bars) and nothing is carried by hue alone, which also makes the view colour-blind safe. Groups
+  // come largest first and cycle through lightness steps that alternate bright and dim, so neighbours in the
+  // list differ most; the second lap is shifted a little. What really tells groups apart is the disc each one
+  // sits in, its label pill and the legend, never the lightness alone.
+  const SLATE_HUE = 215;
+  const LIGHTNESS_STEPS = 6;
+  const SECOND_LAP_SHIFT = 4; // lightness points towards the background for groups 7 to 12
   const MIN_NODE_RADIUS = 1.5; // on-screen pixels at zoom 1
   const MAX_NODE_RADIUS = 7;
   const NODE_ZOOM_MIN = 0.55; // nodes grow with sqrt(zoom) between these factors, so they never become blobs
@@ -59,6 +62,7 @@
   const LABEL_GAP = 3; // free screen pixels around every label
   const SMALL_DISC_RADIUS = 40; // screen pixels: a smaller group disc gets a short label in its middle
   const MAX_TITLE_CHARACTERS = 30;
+  const PILL_CORNER_RADIUS = 2; // screen pixels; squared-off labels, like the tiles
   const FIT_MARGIN = 1.12; // share of the view the graph may fill is 1 / FIT_MARGIN
   const FIT_PADDING = 30;
   const DIMMED_NOTE_ALPHA = 0.14;
@@ -68,11 +72,12 @@
   const SETTLE_START_SCALE = 0.82;
   const ISSUE_MARK_FULL_ZOOM = 1.2; // issue rings and dead-link stubs reach full size and strength at this zoom
   const ISSUE_MARK_MIN_ALPHA = 0.4;
+  const ISSUE_GLOW_FACTOR = 0.22; // strength of the wide stroke under an issue ring, so problems glow
   const RECENCY_FADE_MS = 220; // dimming of the notes outside the chosen window
   const OUTSIDE_WINDOW_ALPHA = 0.1; // notes and edges that did not change within the window
   const OUTSIDE_EDGE_FACTOR = 0.2;
   const RECENT_EDGE_FACTOR = 1.5; // edges between notes that changed within the window
-  const RECENT_HALO_ALPHA = 0.3;
+  const RECENT_HALO_ALPHA = 0.42;
   const RECENT_HALO_RADIUS = 2.6; // in note radii
   const RECENT_CORE_RADIUS = 0.45;
   const RECENT_CORE_MIN_SCREEN_RADIUS = 1.2; // a core smaller than this on screen only adds noise
@@ -111,12 +116,17 @@
     folderButton: byId('folderButton'),
     scanStatus: byId('scanStatus'),
     tiles: byId('tiles'),
+    topTitle: byId('topTitle'),
+    topStats: byId('topStats'),
   };
   const context = dom.canvas.getContext('2d');
-  // Thin status line over the graph (zoom, notes and links shown); the panel says the same to screen readers.
+  // Thin status line at the bottom of the graph: how to use it on the left, the zoom on the right. The counts
+  // (notes, links, issues) are in the top bar; the panel says the same to screen readers.
+  dom.hint = element('div', 'hint', 'drag · wheel = zoom · click = select · double-click = open');
   dom.hud = element('div', 'hud');
+  dom.hint.setAttribute('aria-hidden', 'true');
   dom.hud.setAttribute('aria-hidden', 'true');
-  dom.stage.append(dom.hud);
+  dom.stage.append(dom.hint, dom.hud);
 
   const state = {
     graph: null,
@@ -158,6 +168,7 @@
     needsFit: false,
     autoFit: false, // the view still shows the last Fit; it is refitted when the stage is resized
     shownEdgeCount: 0,
+    shownIssueCount: 0,
     focus: { from: 0, to: 0, startedAt: 0, set: null, anchor: -1 }, // dimming of the rest around the selection, animated
     frameFocus: 0, // focus.amount for the frame being drawn
     viewAnimation: null, // { from, to, startedAt, duration } while the view glides to a target
@@ -166,6 +177,7 @@
     textWidths: new Map(), // label text -> width in pixels for the current font
     vignette: null, // cached background gradient for the current size
     hudText: '',
+    topStatsText: '',
     changed: { window: null, strength: null, from: 0, to: 0, startedAt: 0 }, // chosen window; strength per note, see recency.strengthOf
     frameRecency: 0, // how far the window is applied in the frame being drawn (0 to 1, animated)
     ticker: null, // { id, interval } while a window is chosen and the page is visible
@@ -209,18 +221,20 @@
     return classes.contains('vscode-light') ? 'light' : 'dark';
   }
 
+  // Lightness steps per theme kind: bright on dark backgrounds, dark on light ones. `bright` is the strongest
+  // tone against the background (selection, hover, watcher pulses); `hotEdge` the links of the selected note.
   const PALETTE_SHAPE = {
-    dark: { saturation: 78, lightness: 62, secondTier: [70, 50], additive: true, discFill: DISC_FILL_ALPHA.dark, vignette: true, hotEdge: 'rgba(255, 220, 160, 0.9)' },
-    light: { saturation: 72, lightness: 38, secondTier: [68, 32], additive: false, discFill: DISC_FILL_ALPHA.light, vignette: false, hotEdge: 'rgba(180, 83, 9, 0.9)' },
-    highContrastDark: { saturation: 95, lightness: 72, secondTier: [90, 64], additive: true, discFill: 0, vignette: false, hotEdge: 'rgba(255, 230, 180, 1)' },
-    highContrastLight: { saturation: 95, lightness: 24, secondTier: [90, 20], additive: false, discFill: 0, vignette: false, hotEdge: 'rgba(120, 53, 15, 1)' },
+    dark: { saturation: 14, lightness: [76, 54, 65, 84, 46, 59], secondLapShift: -SECOND_LAP_SHIFT, additive: true, discFill: DISC_FILL_ALPHA.dark, vignette: true, bright: '#ffffff', hotEdge: 'rgba(255, 255, 255, 0.92)' },
+    light: { saturation: 16, lightness: [28, 54, 40, 18, 62, 46], secondLapShift: SECOND_LAP_SHIFT, additive: false, discFill: DISC_FILL_ALPHA.light, vignette: false, bright: '#0f172a', hotEdge: 'rgba(15, 23, 42, 0.9)' },
+    highContrastDark: { saturation: 8, lightness: [88, 62, 75, 96, 54, 68], secondLapShift: -SECOND_LAP_SHIFT, additive: true, discFill: 0, vignette: false, bright: '#ffffff', hotEdge: 'rgba(255, 255, 255, 1)' },
+    highContrastLight: { saturation: 10, lightness: [16, 44, 30, 8, 52, 36], secondLapShift: SECOND_LAP_SHIFT, additive: false, discFill: 0, vignette: false, bright: '#000000', hotEdge: 'rgba(0, 0, 0, 1)' },
   };
 
   function paletteOf(shape) {
-    const [secondSaturation, secondLightness] = shape.secondTier;
-    return GROUP_HUES.map((hue, index) =>
-      index < FIRST_TIER_SIZE ? `hsl(${hue}, ${shape.saturation}%, ${shape.lightness}%)` : `hsl(${hue}, ${secondSaturation}%, ${secondLightness}%)`
-    );
+    return Array.from({ length: 2 * LIGHTNESS_STEPS }, (_, index) => {
+      const lightness = shape.lightness[index % LIGHTNESS_STEPS] + (index < LIGHTNESS_STEPS ? 0 : shape.secondLapShift);
+      return `hsl(${SLATE_HUE}, ${shape.saturation}%, ${lightness}%)`;
+    });
   }
 
   function readTheme() {
@@ -234,10 +248,11 @@
       surface: read('--vscode-editorWidget-background', '#252526'),
       border: read('--vscode-panel-border', '#454545'),
       focus: read('--vscode-focusBorder', '#007fd4'),
-      error: read('--vscode-editorError-foreground', '#f14c4c'),
-      font: read('--vscode-font-family', 'sans-serif'),
-      fontSize: parseFloat(read('--vscode-font-size', '13')) || 13,
+      accent: read('--cm-accent', '#ef4444'),
+      font: read('--cm-font', 'monospace'),
+      fontSize: parseFloat(read('--cm-font-size', '12')) || 12,
       additive: shape.additive, // glowing blend on dark backgrounds only; on light ones it would wash out
+      bright: shape.bright,
       hotEdge: shape.hotEdge,
       discFill: shape.discFill, // translucent fill of each group disc; none in high contrast, where only the outline is drawn
       vignette: shape.vignette,
@@ -416,18 +431,34 @@
     recomputeMatches();
     recomputeHighlight();
     countShownEdges();
+    countShownIssues();
   }
 
   function countShownEdges() {
     state.shownEdgeCount = state.graph.edges.filter(([from, to, type]) => state.visible[from] === 1 && state.visible[to] === 1 && isEdgeTypeShown(type)).length;
   }
 
+  // Issues of the rules that are not switched off in the Issues tile; the rules themselves come from the settings.
+  function countShownIssues() {
+    state.shownIssueCount = statsOf(state.graph).issuesByRule.reduce((sum, row) => sum + (isRuleShown(row.rule) ? toCount(row.count) : 0), 0);
+  }
+
   function renderHud() {
-    const count = (value) => value.toLocaleString('en');
-    const text = `zoom ${state.view.scale.toFixed(2)}\u00d7 \u00b7 ${count(state.visibleCount)} notes \u00b7 ${count(state.shownEdgeCount)} links`;
+    const text = `zoom ${state.view.scale.toFixed(2)}\u00d7`;
     if (text !== state.hudText) {
       state.hudText = text;
       dom.hud.textContent = text;
+    }
+    renderTopStats();
+  }
+
+  // Top bar, right side: what is shown now (notes and links after the filters, issues of the enabled rules).
+  function renderTopStats() {
+    const count = (value) => value.toLocaleString('en');
+    const text = `${count(state.visibleCount)} NOTES \u00b7 ${count(state.shownEdgeCount)} LINKS \u00b7 ${count(state.shownIssueCount)} ISSUES`;
+    if (text !== state.topStatsText) {
+      state.topStatsText = text;
+      dom.topStats.textContent = text;
     }
   }
 
@@ -1162,12 +1193,12 @@
         }
         return paths.get(rounded);
       },
-      stroke(colour, widthInPixels, dash) {
+      stroke(colour, widthInPixels, dash, alphaFactor = 1) {
         context.strokeStyle = colour;
         context.lineWidth = widthInPixels / state.view.scale;
         context.setLineDash(dash || []);
         for (const [alpha, path] of paths) {
-          context.globalAlpha = alpha;
+          context.globalAlpha = alpha * alphaFactor;
           context.stroke(path);
         }
         context.setLineDash([]);
@@ -1210,8 +1241,8 @@
       mark.moveTo(endX - cross, endY + cross);
       mark.lineTo(endX + cross, endY - cross);
     });
-    stubs.stroke(state.theme.error, 1, [2 / state.view.scale, 2 / state.view.scale]);
-    crosses.stroke(state.theme.error, 1);
+    stubs.stroke(state.theme.accent, 1, [2 / state.view.scale, 2 / state.view.scale]);
+    crosses.stroke(state.theme.accent, 1);
   }
 
   // Unlinked notes are quiet, unless they changed within the chosen window: then they are as bright as the rest.
@@ -1232,7 +1263,7 @@
     const { notes } = state.graph;
     const bounds = visibleWorldBounds();
     const recentWindowApplied = state.changed.strength !== null && state.frameRecency > 0;
-    setBlend(state.levels.overview < 0.5); // zoomed out, additive dots would melt a dense core into white and lose the group hue
+    setBlend(false); // slate dots: additive blending would melt overlapping notes into white and erase the lightness steps
     notes.forEach((note, index) => {
       if (state.visible[index] !== 1 || !isNoteInBounds(note, bounds)) {
         return;
@@ -1267,10 +1298,13 @@
     drawSelectionRings();
   }
 
-  // A soft halo in the group colour around a note that changed within the window; the newer, the stronger.
+  // Recent notes versus group lightness: groups are slate tones, so "changed within the window" is not told by
+  // lightness but by form and colour: an accent-tinted halo around the note plus a bright core in the middle.
+  // Notes outside the window step back to a low alpha, so even a bright group stays quieter than a recent note.
+  // A soft halo around a note that changed within the window; the newer, the stronger.
   // Additive on dark themes, plain translucent on light ones, so it shows on both.
   function drawRecentHalo(note, index, radius) {
-    context.fillStyle = groupColour(note.group);
+    context.fillStyle = state.theme.accent;
     context.globalAlpha = RECENT_HALO_ALPHA * state.frameRecency * state.changed.strength[index] * dimmedAlpha(index);
     const reach = radius * RECENT_HALO_RADIUS;
     if (reach * state.view.scale <= SQUARE_DOT_MAX_RADIUS * RECENT_HALO_RADIUS) {
@@ -1282,13 +1316,13 @@
     context.fill();
   }
 
-  // A neutral core (the text colour: light on dark themes, dark on light ones), so brightness changes and the hue does not.
+  // The strongest tone against the background (white on dark themes, near black on light ones): the core stays readable on the halo.
   function drawRecentCore(note, index, radius) {
     const core = radius * RECENT_CORE_RADIUS;
     if (core * state.view.scale < RECENT_CORE_MIN_SCREEN_RADIUS) {
       return;
     }
-    context.fillStyle = state.theme.foreground;
+    context.fillStyle = state.theme.bright;
     context.globalAlpha = state.frameRecency * state.changed.strength[index] * dimmedAlpha(index);
     context.beginPath();
     context.arc(note.x, note.y, core, 0, Math.PI * 2);
@@ -1316,7 +1350,8 @@
         addRing(indexRings.at(alpha), note, radius + 1.5 / state.view.scale);
       }
     });
-    issueRings.stroke(state.theme.error, 0.6 + 0.6 * markScale);
+    issueRings.stroke(state.theme.accent, 3 + 3 * markScale, null, ISSUE_GLOW_FACTOR); // soft glow under the ring
+    issueRings.stroke(state.theme.accent, 0.6 + 0.6 * markScale);
     indexRings.stroke(state.theme.foreground, 0.8);
   }
 
@@ -1342,12 +1377,19 @@
       const progress = (now - pulse.startedAt) / PULSE_MS;
       const growth = prefersReducedMotion() ? 8 : 6 + 20 * progress;
       context.globalAlpha = prefersReducedMotion() ? 1 : 1 - progress;
-      strokeRing(state.graph.notes[pulse.index], worldRadius(pulse.index) + growth / state.view.scale, state.theme.focus, 2);
+      strokeRing(state.graph.notes[pulse.index], worldRadius(pulse.index) + growth / state.view.scale, state.theme.bright, 2);
     }
     context.globalAlpha = 1;
     if (state.pulses.length > 0) {
       requestDraw();
     }
+  }
+
+  function fillDot(note, radius, colour) {
+    context.fillStyle = colour;
+    context.beginPath();
+    context.arc(note.x, note.y, radius, 0, Math.PI * 2);
+    context.fill();
   }
 
   function strokeRing(note, radius, colour, widthInPixels) {
@@ -1379,7 +1421,8 @@
       strokeRing(notes[state.hovered], worldRadius(state.hovered) + 5 / state.view.scale, state.theme.foreground, 1.2);
     }
     if (state.selected >= 0) {
-      const ringColour = state.listFocused ? state.theme.focus : state.theme.foreground;
+      const ringColour = state.listFocused ? state.theme.focus : state.theme.bright;
+      fillDot(notes[state.selected], worldRadius(state.selected), state.theme.bright);
       strokeRing(notes[state.selected], worldRadius(state.selected) + 6 / state.view.scale, ringColour, 2);
     }
   }
@@ -1417,7 +1460,7 @@
   // Screen boxes of the legend and the status line: labels are never placed under them.
   function coveredAreas() {
     const canvasBox = dom.canvas.getBoundingClientRect();
-    return [dom.legend, dom.hud]
+    return [dom.legend, dom.hint, dom.hud]
       .filter((node) => node.offsetWidth > 0)
       .map((node) => {
         const box = node.getBoundingClientRect();
@@ -1467,7 +1510,7 @@
     context.lineWidth = 1;
     context.beginPath();
     if (context.roundRect) {
-      context.roundRect(box.left, box.top, box.right - box.left, height, height / 2);
+      context.roundRect(box.left, box.top, box.right - box.left, height, PILL_CORNER_RADIUS);
     } else {
       context.rect(box.left, box.top, box.right - box.left, height);
     }
@@ -1976,6 +2019,7 @@
     renderBanner();
     renderMessage();
     renderFolderButton();
+    renderTopTitle();
     renderNoteList();
     renderChangedSelect();
     renderTiles();
@@ -1986,6 +2030,10 @@
     dom.folderButton.hidden = !multi;
     dom.folderButton.textContent = `Folder: ${displayText(state.graph.folderName)}`;
     dom.folderButton.setAttribute('title', 'Choose another workspace folder');
+  }
+
+  function renderTopTitle() {
+    dom.topTitle.textContent = `CONTEXT MAP \u00b7 ${displayText(state.graph.folderName)}`;
   }
 
   function renderBanner() {
@@ -2085,7 +2133,7 @@
     heading.append(element('span', '', 'Groups'), all, none);
     dom.legend.append(heading);
     state.graph.groups.forEach((group, index) => dom.legend.append(legendGroupButton(group, index)));
-    dom.legend.append(element('div', 'key', 'Red ring: issue. Dashed red stub: dead link. Double-click a note to open it.'));
+    dom.legend.append(element('div', 'key', 'Red ring: issue. Dashed red stub: dead link.'));
   }
 
   function setAllGroups(show) {
@@ -2154,10 +2202,16 @@
     return Number.isFinite(timestamp) ? new Date(timestamp).toTimeString().slice(0, 8) : '';
   }
 
+  let tileCount = 0;
+
+  // The header has a numbered badge (01, 02, ...); the capitals come from the style sheet.
   function buildTile(title, subtitle) {
+    tileCount++;
     const tile = element('section', 'tile');
     const heading = element('h2', 'tile-head');
-    heading.append(element('span', 'tile-title', title), element('span', 'muted', subtitle));
+    const label = element('span', 'tile-label');
+    label.append(element('b', 'tile-num', String(tileCount).padStart(2, '0')), element('span', 'tile-title', title));
+    heading.append(label, element('span', 'muted', subtitle));
     const body = element('div', 'tile-body');
     tile.append(heading, body);
     dom.tiles.append(tile);
@@ -2224,6 +2278,7 @@
     } else {
       state.hiddenRules.add(rule);
     }
+    countShownIssues();
     renderIssuesTile();
     scheduleSave();
     requestDraw();
@@ -2336,8 +2391,8 @@
     chart.moveTo(0, height - 0.5);
     chart.lineTo(width, height - 0.5);
     chart.stroke();
-    chart.strokeStyle = state.theme.focus;
-    chart.fillStyle = state.theme.focus;
+    chart.strokeStyle = state.theme.accent;
+    chart.fillStyle = state.theme.accent;
     chart.lineWidth = 1.5;
     chart.beginPath();
     durations.forEach((row, position) => {

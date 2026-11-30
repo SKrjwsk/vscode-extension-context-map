@@ -74,6 +74,7 @@ function buildHtml({ nonce, cspSource, scriptUri, recencyUri, styleUri }) {
 </head>
 <body>
 <div id="app">
+  <div id="topbar"><span id="topTitle"></span><span id="topStats" aria-hidden="true"></span></div>
   <header id="toolbar">
     <button id="folderButton" type="button" hidden></button>
     <input id="search" type="search" placeholder="Search title or path" aria-label="Search notes by title or path" autocomplete="off">

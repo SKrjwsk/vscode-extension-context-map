@@ -6,12 +6,15 @@
   --cm-border: var(--vscode-panel-border, #454545);
   --cm-surface: var(--vscode-editorWidget-background, #252526);
   --cm-focus: var(--vscode-focusBorder, #007fd4);
-  --cm-error: var(--vscode-editorError-foreground, #f14c4c);
-  --cm-button-bg: var(--vscode-button-secondaryBackground, #3a3d41);
-  --cm-button-fg: var(--vscode-button-secondaryForeground, #ffffff);
-  --cm-button-on-bg: var(--vscode-button-background, #0e639c);
-  --cm-button-on-fg: var(--vscode-button-foreground, #ffffff);
+  /* Identity palette: the accent is for problems, counters and bars only; everything else is slate. */
+  --cm-accent: #ef4444;
+  --cm-on-accent: #0f172a;
+  --cm-font: "JetBrains Mono", "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace;
+  --cm-font-size: 12px;
 }
+
+/* Light themes get the darker accent (#dc2626); dark and high contrast dark keep #ef4444. */
+body.vscode-light, body.vscode-high-contrast-light { --cm-accent: #dc2626; --cm-on-accent: #ffffff; }
 
 * { box-sizing: border-box; }
 
@@ -21,8 +24,9 @@ html, body {
   overflow: hidden;
   background: var(--cm-bg);
   color: var(--cm-fg);
-  font-family: var(--vscode-font-family, sans-serif);
-  font-size: var(--vscode-font-size, 13px);
+  font-family: var(--cm-font);
+  font-size: var(--cm-font-size);
+  line-height: 1.45;
 }
 
 [hidden] { display: none !important; }
@@ -35,6 +39,19 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 1px s
 
 #app { display: flex; flex-direction: column; height: 100%; }
 
+/* Top bar: title on the left, live counts in the accent on the right. */
+#topbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--cm-border);
+  color: var(--cm-muted);
+}
+#topTitle { font-weight: 600; color: var(--cm-fg); letter-spacing: 0.04em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#topStats { color: var(--cm-accent); font-variant-numeric: tabular-nums; letter-spacing: 0.04em; white-space: nowrap; }
+
 #toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -45,14 +62,16 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 1px s
 }
 
 #toolbar button, #legend button {
-  background: var(--cm-button-bg);
-  color: var(--cm-button-fg);
-  border: 1px solid transparent;
-  border-radius: 2px;
+  background: none;
+  color: var(--cm-fg);
+  border: 1px solid var(--cm-border);
+  border-radius: 0;
   padding: 2px 8px;
 }
+#toolbar button:hover, #legend h2 button:hover { border-color: var(--cm-muted); }
 
-#toolbar button[aria-pressed="true"] { background: var(--cm-button-on-bg); color: var(--cm-button-on-fg); }
+/* Pressed = outlined in the text colour with a faint fill; the state is carried by border and weight, not by colour. */
+#toolbar button[aria-pressed="true"] { border-color: var(--cm-fg); background: color-mix(in srgb, var(--cm-fg) 12%, transparent); }
 #toolbar button[aria-pressed="false"] { opacity: 0.6; }
 #toolbar button, #legend .group, .bar { transition: opacity 150ms ease-out, background-color 150ms ease-out; }
 
@@ -69,7 +88,7 @@ body.vscode-high-contrast #toolbar button[aria-pressed="true"] { border-color: v
   background: var(--vscode-input-background, #3c3c3c);
   color: var(--vscode-input-foreground, #cccccc);
   border: 1px solid var(--vscode-input-border, var(--cm-border));
-  border-radius: 2px;
+  border-radius: 0;
 }
 
 #edgeFilters { display: flex; gap: 4px; }
@@ -79,7 +98,7 @@ body.vscode-high-contrast #toolbar button[aria-pressed="true"] { border-color: v
   background: var(--vscode-dropdown-background, var(--vscode-input-background, #3c3c3c));
   color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground, #cccccc));
   border: 1px solid var(--vscode-dropdown-border, var(--vscode-input-border, var(--cm-border)));
-  border-radius: 2px;
+  border-radius: 0;
 }
 
 #banner {
@@ -131,7 +150,7 @@ body.vscode-high-contrast #toolbar button[aria-pressed="true"] { border-color: v
   background: var(--cm-surface);
   background: color-mix(in srgb, var(--cm-surface) 86%, transparent);
   border: 1px solid var(--cm-border);
-  border-radius: 3px;
+  border-radius: 0;
 }
 
 #legend h2 { margin: 0 0 4px; font-size: 1em; display: flex; gap: 6px; align-items: center; }
@@ -148,11 +167,13 @@ body.vscode-high-contrast #toolbar button[aria-pressed="true"] { border-color: v
   color: var(--cm-fg);
   padding: 2px 0;
 }
-#legend .group[aria-pressed="false"] { opacity: 0.4; }
+/* A hidden group is greyed out and its swatch is hollow. */
+#legend .group[aria-pressed="false"] { opacity: 0.4; color: var(--cm-muted); }
+#legend .group[aria-pressed="false"] .swatch { background: transparent !important; border: 1px solid var(--cm-muted); }
 #legend .group:hover .label { text-decoration: underline; }
 #legend .swatch { width: 10px; height: 10px; border-radius: 50%; flex: none; }
 #legend .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#legend .count { color: var(--cm-muted); font-variant-numeric: tabular-nums; }
+#legend .count { color: var(--cm-accent); font-variant-numeric: tabular-nums; }
 #legend .key { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--cm-border); color: var(--cm-muted); font-size: 0.9em; }
 
 #tooltip {
@@ -163,27 +184,28 @@ body.vscode-high-contrast #toolbar button[aria-pressed="true"] { border-color: v
   pointer-events: none;
   background: var(--vscode-editorHoverWidget-background, var(--cm-surface));
   border: 1px solid var(--vscode-editorHoverWidget-border, var(--cm-border));
-  border-radius: 3px;
+  border-radius: 0;
 }
 #tooltip b, #tooltip small { display: block; overflow-wrap: anywhere; }
 #tooltip small { color: var(--cm-muted); }
-#tooltip .issue { color: var(--cm-error); }
+#tooltip .issue { color: var(--cm-accent); }
 
-/* Thin status line over the graph: zoom, notes and links shown. */
-.hud {
+/* Thin status line at the bottom of the graph: how to use it on the left, the zoom on the right. */
+.hud, .hint {
   position: absolute;
-  right: 10px;
   bottom: 8px;
   z-index: 1;
   min-height: 1.4em; /* the fit leaves this much room below the graph, also before the first text */
   pointer-events: none;
   color: var(--cm-muted);
-  font-family: var(--vscode-editor-font-family, monospace);
-  font-size: 0.85em;
+  font-size: 0.92em;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
   text-shadow: 0 0 3px var(--cm-bg), 0 0 3px var(--cm-bg);
+  white-space: nowrap;
 }
+.hud { right: 12px; }
+.hint { left: 12px; max-width: calc(100% - 130px); overflow: hidden; text-overflow: ellipsis; }
 
 #message {
   position: absolute;
@@ -203,27 +225,29 @@ body.vscode-high-contrast #toolbar button[aria-pressed="true"] { border-color: v
   max-height: 42%;
   overflow: auto;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
   gap: 8px;
   padding: 8px 10px;
   border-top: 1px solid var(--cm-border);
 }
 .tile { position: relative; display: flex; flex-direction: column; min-width: 0; max-height: 200px; background: var(--cm-surface); border: 1px solid var(--cm-border); border-radius: 0; }
-/* Corner brackets: top left and bottom right, in the focus colour. */
-.tile::before, .tile::after { content: ""; position: absolute; width: 8px; height: 8px; border: 1px solid var(--cm-focus); pointer-events: none; }
+/* Corner brackets: top left and bottom right, in the accent colour. */
+.tile::before, .tile::after { content: ""; position: absolute; width: 8px; height: 8px; border: 1px solid var(--cm-accent); pointer-events: none; }
 .tile::before { top: -1px; left: -1px; border-right: 0; border-bottom: 0; }
 .tile::after { bottom: -1px; right: -1px; border-left: 0; border-top: 0; }
-.tile-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 8px; margin: 0; padding: 6px 10px; font-size: 1em; font-weight: 600; border-bottom: 1px solid var(--cm-border); }
-.tile-head .muted { font-weight: normal; font-size: 0.85em; }
+.tile-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 8px; margin: 0; padding: 6px 10px; font-size: 0.92em; font-weight: normal; border-bottom: 1px solid var(--cm-border); }
+.tile-label { text-transform: uppercase; letter-spacing: 0.06em; color: var(--cm-fg); }
+.tile-num { display: inline-block; margin-right: 8px; padding: 0 5px; font-weight: 600; letter-spacing: 0; background: var(--cm-accent); color: var(--cm-on-accent); }
+.tile-head .muted { font-size: 0.92em; }
 .tile-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 10px 8px; }
 .tile-body p { margin: 2px 0; overflow-wrap: anywhere; }
 .bar { display: grid; grid-template-columns: minmax(0, 1fr) 70px auto; gap: 8px; align-items: center; width: 100%; padding: 2px 0; background: none; border: 0; text-align: left; color: var(--cm-fg); }
 button.bar:hover .bar-label { text-decoration: underline; }
 .bar[aria-pressed="false"] { opacity: 0.45; }
 .bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bar .track { height: 8px; background: var(--cm-bg); border: 1px solid var(--cm-border); }
-.bar .track i { display: block; height: 100%; background: var(--cm-focus); }
-.bar-value { min-width: 2.5em; text-align: right; color: var(--cm-muted); font-variant-numeric: tabular-nums; }
+.bar .track { height: 9px; background: var(--cm-bg); border: 1px solid var(--cm-border); }
+.bar .track i { display: block; height: 100%; background: var(--cm-accent); }
+.bar-value { min-width: 2.5em; text-align: right; color: var(--cm-accent); font-variant-numeric: tabular-nums; }
 .duration-chart { display: block; width: 100%; height: 64px; margin-top: 4px; }
 .event-list { margin: 0; padding: 0; list-style: none; }
 .event { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; padding: 1px 0; white-space: nowrap; }
