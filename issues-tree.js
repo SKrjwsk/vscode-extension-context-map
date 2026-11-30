@@ -2,6 +2,7 @@
 // Issues view: [folder ->] rule (count) -> note -> issue. Clicking an issue opens the note at its line.
 const vscode = require('vscode');
 const { RULE_NAMES } = require('./lib/settings');
+const { MAX_ISSUES_PER_FOLDER } = require('./lib/limits');
 const { uriForPath } = require('./vscode-file-source');
 
 const RULE_LABELS = {
@@ -23,6 +24,8 @@ const SEVERITY_ICONS = {
 function partialScanText(maxFiles) {
   return `Limit of ${maxFiles} notes reached; raise contextMap.maxFiles or narrow contextMap.include/exclude`;
 }
+
+const TRUNCATED_ISSUES_TEXT = `Issue list truncated at ${MAX_ISSUES_PER_FOLDER}`;
 
 function plural(count, noun) {
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
@@ -100,6 +103,8 @@ class IssuesTree {
         return this._issueItem(element);
       case 'banner':
         return this._bannerItem(element);
+      case 'truncated':
+        return this._truncatedItem(element);
       default:
         return this._emptyItem(element);
     }
@@ -129,6 +134,9 @@ class IssuesTree {
     const children = [];
     if (!folder.complete) {
       children.push({ kind: 'banner', folder });
+    }
+    if (folder.issuesTruncated) {
+      children.push({ kind: 'truncated', folder });
     }
     for (const group of folder.groups) {
       children.push({ kind: 'rule', folder, group });
@@ -214,6 +222,14 @@ class IssuesTree {
     return item;
   }
 
+  _truncatedItem({ folder }) {
+    const item = new vscode.TreeItem(TRUNCATED_ISSUES_TEXT, vscode.TreeItemCollapsibleState.None);
+    item.id = `truncated:${folder.key}`;
+    item.iconPath = new vscode.ThemeIcon('warning', new vscode.ThemeColor('problemsWarningIcon.foreground'));
+    item.tooltip = `Only the first ${MAX_ISSUES_PER_FOLDER} issues of this folder are listed, in rule order; fix them or switch off a rule to see the rest`;
+    return item;
+  }
+
   _emptyItem({ folder }) {
     const item = new vscode.TreeItem(`No issues in ${plural(folder.noteCount, 'note')}`, vscode.TreeItemCollapsibleState.None);
     item.id = `empty:${folder.key}`;
@@ -222,4 +238,4 @@ class IssuesTree {
   }
 }
 
-module.exports = { IssuesTree, RULE_LABELS, partialScanText, groupByRule };
+module.exports = { IssuesTree, RULE_LABELS, TRUNCATED_ISSUES_TEXT, partialScanText, groupByRule };

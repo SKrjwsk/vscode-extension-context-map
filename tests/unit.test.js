@@ -15,7 +15,7 @@ const { scanFolder, YIELD_EVERY } = lib('scan.js');
 const { parseNote } = lib('parse.js');
 const { buildGraph } = lib('graph.js');
 const { computeIssues } = lib('rules.js');
-const { normalizeSettings } = lib('settings.js');
+const { normalizeSettings, DEFAULT_SETTINGS } = lib('settings.js');
 const { computeLayout } = lib('layout.js');
 const stats = lib('stats.js');
 const recency = require(path.join(root, 'media', 'recency.js'));
@@ -60,7 +60,26 @@ async function load(files, overrides = {}, memoryOptions = {}, runtime = {}) {
   const scan = await scanFolder(source, settings, runtime);
   const notes = scan.entries.map((entry) => parseNote(entry, settings));
   const graph = buildGraph({ rootName: 'workspace', notes, settings, complete: scan.complete });
-  return { source, scan, graph, issues: computeIssues(graph, settings) };
+  const { issues, truncated } = await computeIssues(graph, settings);
+  return { source, scan, graph, issues, truncated };
+}
+
+// Runs `work()` and returns the longest time the event loop could not fire a 1 ms timer, and the total.
+async function measureBlocking(work) {
+  const started = Date.now();
+  let longest = 0;
+  let last = started;
+  const timer = setInterval(() => {
+    const now = Date.now();
+    longest = Math.max(longest, now - last);
+    last = now;
+  }, 1);
+  try {
+    await work();
+  } finally {
+    clearInterval(timer);
+  }
+  return { longest: Math.max(longest, Date.now() - last), total: Date.now() - started };
 }
 
 const edgeList = (graph) => graph.edges.map((e) => `${e.from}>${e.to}:${e.type}@${e.line}`);
@@ -1336,15 +1355,20 @@ test('ignore: more than 1000 patterns - the first 1000 are used and one problem 
   assert.ok(result.scan.ignoreProblems[0].includes('1000'));
 });
 
-test('ignore: a file over 64 KB is read only up to the limit, cut at a line end', async () => {
-  const padding = '#'.repeat(100) + '\n';
-  const head = 'first.md\n' + padding.repeat(700);
-  const text = head + 'last.md\n' + padding.repeat(10);
-  assert.ok(head.length > 65536, 'the last pattern lies beyond the limit');
-  const files = { [IGNORE]: text, 'first.md': note, 'last.md': note };
+test('ignore: a file over 64 KB is not read; one problem is reported and its patterns do not apply', async () => {
+  const text = 'first.md\n' + ('#'.repeat(100) + '\n').repeat(700);
+  assert.ok(text.length > 65536);
+  const files = { [IGNORE]: text, 'first.md': note, 'other.md': note };
   const result = await load(files);
-  assert.deepStrictEqual(scannedPaths(result), ['last.md']);
-  assert.ok(result.scan.ignoreProblems.some((message) => message.includes('64 KB')));
+  assert.deepStrictEqual(scannedPaths(result), ['first.md', 'other.md']);
+  assert.ok(!result.source.calls.read.includes(IGNORE), 'the oversized file is not read');
+  assert.strictEqual(result.scan.ignoreProblems.length, 1);
+  assert.ok(result.scan.ignoreProblems[0].includes('64 KB'));
+
+  const { createIgnoreLookup } = lib('ignore-file.js');
+  const source = createMemoryFileSource(files);
+  assert.strictEqual(await createIgnoreLookup(source).isPathIgnored('first.md'), false);
+  assert.ok(!source.calls.read.includes(IGNORE), 'the incremental lookup does not read it either');
 });
 
 test('ignore: an unreadable ignore file is reported and the scan continues', async () => {
@@ -1397,6 +1421,143 @@ test('ignore: normalizeSettings knows useIgnoreFiles', () => {
   const problems = [];
   assert.strictEqual(normalizeSettings({ useIgnoreFiles: 'no' }, (m) => problems.push(m)).useIgnoreFiles, true);
   assert.strictEqual(problems.length, 1);
+});
+
+// ---------- limits (hostile input) ----------
+
+const HOSTILE_GLOB = '*a'.repeat(30) + 'b';
+
+test('limits: a glob longer than 256 characters or with more than 32 wildcards is rejected and reported', () => {
+  assert.throws(() => compileGlob('a'.repeat(257)), /256/);
+  assert.doesNotThrow(() => compileGlob('a'.repeat(256)));
+  assert.throws(() => compileGlob('*a'.repeat(33)), /32/);
+  assert.doesNotThrow(() => compileGlob('*a'.repeat(32)));
+  assert.throws(() => compileGlob(`{${'a,'.repeat(32)}b}`), /32/);
+  assert.throws(() => compileGlob('{'.repeat(40) + 'a' + '}'.repeat(40)), /32/);
+
+  const reports = [];
+  const settings = normalizeSettings({ exclude: ['*a'.repeat(33), 'keep'] }, (message) => reports.push(message));
+  assert.deepStrictEqual(settings.exclude, ['keep']);
+  assert.strictEqual(reports.length, 1);
+});
+
+test('limits: at most 100 entries per glob setting and in requiredFields; each cut is reported once', () => {
+  const many = Array.from({ length: 150 }, (_, i) => `gen${i}`);
+  const reports = [];
+  const settings = normalizeSettings(
+    { include: many, exclude: many, orphanIgnore: many, requiredFields: many.map((glob) => ({ glob, fields: ['x'] })) },
+    (message) => reports.push(message)
+  );
+  for (const name of ['include', 'exclude', 'orphanIgnore']) {
+    assert.deepStrictEqual(settings[name], many.slice(0, 100), name);
+  }
+  assert.strictEqual(settings.requiredFields.length, 100);
+  assert.strictEqual(reports.length, 4);
+  assert.ok(reports.every((message) => message.includes('100')));
+});
+
+test('limits: a hostile ignore file (1000 patterns *a*a...b, long note names) never blocks the event loop for long', async () => {
+  const files = { [IGNORE]: Array(1000).fill(HOSTILE_GLOB).join('\n') };
+  const longName = 'a'.repeat(200);
+  for (let i = 0; i < 20; i++) {
+    files[`d/${longName}${i}.md`] = note;
+  }
+  let scan;
+  const { longest, total } = await measureBlocking(async () => {
+    scan = await scanFolder(createMemoryFileSource(files), {});
+  });
+  console.log(`  hostile ignore file: ${total} ms in total, longest block ${longest} ms`);
+  assert.strictEqual(scan.entries.length, 20);
+  assert.ok(longest < 100, `the event loop was blocked for ${longest} ms`);
+});
+
+test('limits: hostile orphanIgnore and requiredFields globs do not block the event loop while issues are computed', async () => {
+  const notes = Array.from({ length: 50 }, (_, i) => ({ path: `${'a'.repeat(200)}${i}.md`, title: 't', description: '', fields: Object.create(null), warnings: [], links: [] }));
+  const settings = {
+    orphanIgnore: Array.from({ length: 100 }, (_, i) => `${HOSTILE_GLOB}${i}`),
+    requiredFields: Array.from({ length: 100 }, (_, i) => ({ glob: `${HOSTILE_GLOB}${i}`, fields: ['status'] })),
+    rules: { orphan: true },
+  };
+  const graph = buildGraph({ rootName: 'workspace', notes, settings, complete: true });
+  let result;
+  const { longest, total } = await measureBlocking(async () => {
+    result = await computeIssues(graph, settings);
+  });
+  console.log(`  hostile rule globs: ${total} ms in total, longest block ${longest} ms`);
+  assert.strictEqual(result.issues.filter((found) => found.rule === 'orphan').length, 50);
+  assert.ok(longest < 100, `the event loop was blocked for ${longest} ms`);
+});
+
+test('limits: at most 1000 links per note; a note with more gets one warning', async () => {
+  const parsed = parse('[[a]]\n'.repeat(1500) + '# Late heading\n');
+  assert.strictEqual(parsed.links.length, 1000);
+  assert.deepStrictEqual(parsed.links[999], { type: 'wikilink', target: 'a', line: 1000 });
+  assert.deepStrictEqual(parsed.warnings, ['More than 1000 links; only the first 1000 are used']);
+  assert.strictEqual(parsed.title, 'Late heading');
+  assert.deepStrictEqual(parse('[[a]]\n'.repeat(1000)).warnings, []);
+
+  const result = await load({ 'a.md': '# A\n', 'many.md': '[[a]] [b](a.md) `a.md`\n'.repeat(400) });
+  assert.strictEqual(result.graph.edges.length, 1000);
+  assert.deepStrictEqual(issuesOf(result, 'fileWarning').map((found) => found.path), ['many.md']);
+});
+
+test('limits: at most 5000 issues per folder; the result says when it was truncated', async () => {
+  const deadLinks = '[[missing]]\n'.repeat(1000);
+  const atLimit = {};
+  for (let i = 0; i < 5; i++) {
+    atLimit[`n${i}.md`] = deadLinks;
+  }
+  const exact = await load(atLimit);
+  assert.strictEqual(exact.issues.length, 5000);
+  assert.strictEqual(exact.truncated, false);
+
+  const over = await load({ ...atLimit, 'n5.md': deadLinks, 'x/y.md': '# no description\n' }, { rules: { missingDescription: true } });
+  assert.strictEqual(over.issues.length, 5000);
+  assert.strictEqual(over.truncated, true);
+  assert.ok(over.issues.every((found) => found.rule === 'deadLink'), 'rule order decides what is kept');
+});
+
+test('limits: an ambiguous wikilink names at most 5 candidates; links to one target share one candidate list', async () => {
+  const files = { 'src.md': '[[dup]]\n[[dup]]\n' };
+  for (let i = 0; i < 8; i++) {
+    files[`f${i}/dup.md`] = note;
+  }
+  const result = await load(files);
+  const [first, second] = result.graph.ambiguous;
+  assert.strictEqual(first.candidates.length, 8);
+  assert.strictEqual(first.candidates, second.candidates, 'one shared list, not a copy per link');
+  assert.strictEqual(
+    issuesOf(result, 'ambiguousWikilink')[0].message,
+    'Wikilink [[dup]] matches 8 notes: f0/dup.md, f1/dup.md, f2/dup.md, f3/dup.md, f4/dup.md and 3 more'
+  );
+});
+
+test('parse: a 512 KB line full of "](" is read in linear time ("[](((" and "[](<")', () => {
+  for (const unit of ['[](((', '[](<']) {
+    const started = Date.now();
+    const parsed = parse(unit.repeat(Math.floor((512 * 1024) / unit.length)));
+    const elapsed = Date.now() - started;
+    assert.deepStrictEqual(parsed.links, []);
+    assert.ok(elapsed < 200, `parse took ${elapsed} ms for ${unit}`);
+  }
+});
+
+test('settings: package.json, lib/settings.js and README give the same defaults', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const properties = manifest.contributes.configuration.properties;
+  const settingsDefault = (name) => (name.startsWith('rules.') ? DEFAULT_SETTINGS.rules[name.slice('rules.'.length)] : DEFAULT_SETTINGS[name]);
+  const resourceSettings = Object.keys(properties).filter((key) => properties[key].scope === 'resource');
+  assert.ok(resourceSettings.includes('contextMap.exclude'));
+  for (const key of resourceSettings) {
+    const name = key.slice('contextMap.'.length);
+    assert.deepStrictEqual(properties[key].default, JSON.parse(JSON.stringify(settingsDefault(name))), key);
+  }
+
+  const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+  const excludeLine = readme.split('\n').find((line) => line.startsWith('- `exclude`'));
+  const defaultsText = excludeLine.slice(excludeLine.indexOf('(default'), excludeLine.indexOf(')'));
+  const readmeDefaults = [...defaultsText.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
+  assert.deepStrictEqual(readmeDefaults, [...DEFAULT_SETTINGS.exclude]);
 });
 
 runAll();

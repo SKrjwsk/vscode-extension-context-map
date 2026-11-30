@@ -1325,6 +1325,53 @@ test('settings decision: useIgnoreFiles needs a full scan', () => {
   assert.strictEqual(decideRefresh(normalizeSettings({}), normalizeSettings({ useIgnoreFiles: false })), 'full');
 });
 
+test('limits: more than 5000 issues: the tree shows a truncation banner and the change check stays small', async () => {
+  const { IssuesTree, TRUNCATED_ISSUES_TEXT } = require(path.join(extensionDir, 'issues-tree.js'));
+  const files = {};
+  for (let i = 0; i < 6; i++) {
+    files[`n${i}.md`] = '[[missing]]\n'.repeat(1000);
+  }
+  await withModel(files, {}, async ({ model }) => {
+    const [folder] = model.folders();
+    assert.strictEqual(folder.issues.length, 5000);
+    assert.strictEqual(folder.issuesTruncated, true);
+    const tree = new IssuesTree(model);
+    try {
+      const labels = tree.getChildren().map((element) => tree.getTreeItem(element).label);
+      assert.ok(labels.includes(TRUNCATED_ISSUES_TEXT), labels.join(' | '));
+      assert.strictEqual(TRUNCATED_ISSUES_TEXT, 'Issue list truncated at 5000');
+    } finally {
+      tree.dispose();
+    }
+    // The fingerprint that decides whether views are notified must not serialise every issue.
+    assert.ok(model._lastFingerprint.length < 1000, `fingerprint of ${model._lastFingerprint.length} characters`);
+  });
+});
+
+test('limits: parsing a run of large notes yields by time, so the host is never blocked long', async () => {
+  const heavyNote = '`a` '.repeat(120 * 1024); // ~480 KB of code spans, tens of ms to parse
+  const files = {};
+  for (let i = 0; i < 10; i++) {
+    files[`n${i}.md`] = heavyNote;
+  }
+  let longest = 0;
+  let last = Date.now();
+  const timer = setInterval(() => {
+    const now = Date.now();
+    longest = Math.max(longest, now - last);
+    last = now;
+  }, 1);
+  try {
+    await withModel(files, {}, async ({ notes }) => {
+      assert.strictEqual(notes().length, 10);
+    });
+  } finally {
+    clearInterval(timer);
+  }
+  console.log(`  10 large notes: longest block ${longest} ms`);
+  assert.ok(longest < 150, `the event loop was blocked for ${longest} ms`);
+});
+
 test('dispose stops the watchers and closes the graph panel', () => {
   context.subscriptions.forEach((subscription) => subscription.dispose());
   assert.ok(watchers.length > 0 && watchers.every((w) => w.disposed));

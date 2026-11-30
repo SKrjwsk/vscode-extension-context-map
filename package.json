@@ -144,7 +144,7 @@
         "contextMap.exclude": {
           "type": "array",
           "items": { "type": "string" },
-          "default": ["node_modules", "vendor", ".git", "dist", "build", "out", ".venv"],
+          "default": ["node_modules", "vendor", ".git", "dist", "build", "out", ".venv", "var", "cache", ".cache", "coverage", "target", "__pycache__", ".next", ".nuxt", ".gradle", ".tox", ".mypy_cache", "tmp"],
           "scope": "resource",
           "description": "Globs of files and folders that are never scanned. Excluded folders are not entered. Only this setting decides what is skipped; .gitignore and files.exclude are not read."
         },

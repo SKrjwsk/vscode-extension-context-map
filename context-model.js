@@ -11,6 +11,7 @@ const { createMatcher } = require('./lib/glob');
 const { isMarkdownPath, baseName } = require('./lib/path-utils');
 const { IGNORE_FILE_NAME, createIgnoreLookup } = require('./lib/ignore-file');
 const { createRingBuffer, MAX_WATCHER_EVENTS, MAX_DURATIONS } = require('./lib/stats');
+const { createTimeSlice } = require('./lib/time-slice');
 const { performance } = require('perf_hooks');
 const { createVscodeFileSource, relativePathOf } = require('./vscode-file-source');
 
@@ -19,7 +20,6 @@ const DEBOUNCE_MS = 500;
 const DEBOUNCE_MAX_WAIT_MS = 3000;
 // A created folder is listed to find the notes inside it; a bigger tree is left to a full scan.
 const MAX_FOLDERS_WALKED = 2000;
-const YIELD_EVERY = 50;
 const SETTING_KEYS = [
   'include',
   'exclude',
@@ -91,10 +91,6 @@ async function isMissing(source, path) {
   } catch (error) {
     return MISSING_FILE_CODES.has(error && error.code);
   }
-}
-
-function yieldToEventLoop() {
-  return new Promise((resolve) => setImmediate(resolve));
 }
 
 function readRawSettings(folderUri) {
@@ -227,6 +223,7 @@ class ContextModel {
       complete: state.complete,
       maxFiles: state.settings.maxFiles,
       issues: state.issues,
+      issuesTruncated: state.issuesTruncated,
     }));
   }
 
@@ -310,6 +307,7 @@ class ContextModel {
       revision: 0,
       modified: new Map(),
       issues: [],
+      issuesTruncated: false,
       complete: true,
       folderErrors: [],
       scanned: false,
@@ -488,7 +486,7 @@ class ContextModel {
       } else if (hasChanges(state.ready)) {
         await this._runIncremental(state);
       } else if (state.needsRebuild) {
-        this._rebuild(state);
+        await this._rebuild(state);
       }
     } catch (error) {
       this._log(`[${state.name}] Failed: ${error && error.message ? error.message : error}`);
@@ -524,17 +522,18 @@ class ContextModel {
       state.scanned = true;
       result.ignoreProblems.forEach((message) => this._reportOnce(state, message));
       result.folderErrors.forEach((error) => this._log(`[${state.name}] Cannot list folder "${error.path}": ${error.message}`));
-      this._rebuild(state);
+      await this._rebuild(state);
       this._recordDuration(state, 'full', performance.now() - startedAt);
     } finally {
       this._currentJob = null;
     }
   }
 
-  // Returns Map(path -> record), or null when the scan was cancelled. Yields every YIELD_EVERY notes.
+  // Returns Map(path -> record), or null when the scan was cancelled. Yields whenever parsing has
+  // taken MAX_SYNC_MS (lib/limits.js), so a run of large notes cannot block the host.
   async _parseEntries(state, entries, signal) {
     const parsed = new Map();
-    let count = 0;
+    const { pause } = createTimeSlice();
     for (const entry of entries) {
       if (signal.aborted) {
         return null;
@@ -542,9 +541,9 @@ class ContextModel {
       const cached = state.parsed.get(entry.path);
       const unchanged = isUnchanged(cached, { size: entry.size, mtime: entry.mtime }, state.settings) && entry.bytes;
       parsed.set(entry.path, unchanged ? cached : makeRecord(entry, state.settings));
-      count++;
-      if (count % YIELD_EVERY === 0) {
-        await yieldToEventLoop();
+      const pending = pause();
+      if (pending) {
+        await pending;
       }
     }
     return parsed;
@@ -569,7 +568,7 @@ class ContextModel {
       return;
     }
     if (changed || state.needsRebuild) {
-      this._rebuild(state);
+      await this._rebuild(state);
     }
     this._recordChanges(state, events, performance.now() - startedAt);
   }
@@ -743,13 +742,19 @@ class ContextModel {
     return false;
   }
 
-  _rebuild(state) {
-    const notes = [...state.parsed.values()].map((record) => record.note);
-    state.graph = buildGraph({ rootName: state.name, notes, settings: state.settings, complete: state.complete });
-    state.issues = computeIssues(state.graph, state.settings);
-    state.modified = new Map([...state.parsed].map(([path, record]) => [path, modificationTimeOf(record)]));
-    state.revision++;
+  // The issues are computed asynchronously (glob rules yield). A settings change during that time sets
+  // needsRebuild again, so the flag is cleared first and the next drain recomputes.
+  async _rebuild(state) {
     state.needsRebuild = false;
+    const notes = [...state.parsed.values()].map((record) => record.note);
+    const graph = buildGraph({ rootName: state.name, notes, settings: state.settings, complete: state.complete });
+    const modified = new Map([...state.parsed].map(([path, record]) => [path, modificationTimeOf(record)]));
+    const { issues, truncated } = await computeIssues(graph, state.settings);
+    state.graph = graph;
+    state.issues = issues;
+    state.issuesTruncated = truncated;
+    state.modified = modified;
+    state.revision++;
   }
 
   // ---------- activity shown in the graph tiles ----------
@@ -774,7 +779,8 @@ class ContextModel {
 
   // ---------- notification ----------
 
-  // Views are told only when what they show differs from the last notification.
+  // Views are told only when what they show differs from the last notification. Issues change only in
+  // _rebuild, which bumps `revision`, so counters stand in for the issue list (it can be large).
   _publish() {
     const fingerprint = JSON.stringify({
       scanning: this._scanning,
@@ -786,7 +792,8 @@ class ContextModel {
         maxFiles: state.settings.maxFiles,
         revision: state.revision,
         activity: state.activitySeq,
-        issues: state.issues.map((found) => [found.rule, found.path, found.line, found.message]),
+        issues: state.issues.length,
+        issuesTruncated: state.issuesTruncated,
       })),
     });
     if (fingerprint === this._lastFingerprint) {
